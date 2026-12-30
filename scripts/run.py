@@ -2,6 +2,7 @@ import argparse
 import getpass
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 LIVE_GAME = "WOWS.WW.PRODUCTION"
 PT_GAME = "WOWS.PT.PRODUCTION"
+# (config flag, game id, output subdir, client subdir)
+MODE_SPECS = (
+    ('live', LIVE_GAME, 'live', 'live'),
+    ('pt', PT_GAME, 'public_test', 'pt'),
+)
 SPACE_FILES = ['space.settings', 'minimap.png', 'minimap_water.png', 'screen.png', 'underwater.png', 'macro.png']
 BUILD_MARKER = '.wows_build.json'
 UPLOAD_MARKER = '.wows_upload.json'
@@ -162,11 +168,14 @@ def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remot
 
 DEFAULT_CONFIG = {
     'out': 'out',
+    'live': True,
     'pt': False,
     'client': '',
     'no_sync': False,
     'output_gameparams': False,
     'upload': False,
+    'upload_live': True,
+    'upload_pt': True,
     'ssh_host': '',
     'ssh_port': 22,
     'ssh_retries': 3,
@@ -203,10 +212,19 @@ if __name__ == '__main__':
     parser.add_argument('--config', default=os.path.join(ROOT, 'config.json'),
                         help='JSON config file (default: <repo>/config.json)')
     parser.add_argument('--out', default=None,
-                        help='output directory (default: config out or <repo>/out)')
-    parser.add_argument('--pt', action='store_true', default=None, help='use the public test client/game id')
+                        help='output root directory; live goes to <out>/live, PT to <out>/public_test '
+                             '(default: config out or <repo>/out)')
+    parser.add_argument('--live', dest='live', action='store_true', default=None,
+                        help='run live server data (enabled by default)')
+    parser.add_argument('--no-live', dest='live', action='store_false', default=None,
+                        help='disable live server data')
+    parser.add_argument('--pt', dest='pt', action='store_true', default=None,
+                        help='run public test server data (disabled by default)')
+    parser.add_argument('--no-pt', dest='pt', action='store_false', default=None,
+                        help='disable public test server data')
     parser.add_argument('--client', default=None,
-                        help='client (skeleton) directory (default: <repo>/.client/{live,pt})')
+                        help='client skeleton root directory; live/pt are isolated under <client>/{live,pt} '
+                             '(default: <repo>/.client)')
     parser.add_argument('--no-sync', action='store_true', default=None,
                         help='skip WGC manifest sync and use client dir as-is')
     parser.add_argument('--output-gameparams', dest='output_gameparams', action='store_true', default=None,
@@ -214,9 +232,17 @@ if __name__ == '__main__':
     parser.add_argument('--no-output-gameparams', dest='output_gameparams', action='store_false', default=None,
                         help='do not publish GameParams.data even if enabled in config')
     parser.add_argument('--upload', dest='upload', action='store_true', default=None,
-                        help='upload output dir via SSH after build (disabled by default)')
+                        help='enable SSH upload after build (disabled by default)')
     parser.add_argument('--no-upload', dest='upload', action='store_false', default=None,
                         help='disable upload even if enabled in config')
+    parser.add_argument('--upload-live', dest='upload_live', action='store_true', default=None,
+                        help='upload live output when upload is enabled (default: true)')
+    parser.add_argument('--no-upload-live', dest='upload_live', action='store_false', default=None,
+                        help='do not upload live output')
+    parser.add_argument('--upload-pt', dest='upload_pt', action='store_true', default=None,
+                        help='upload public test output when upload is enabled (default: true)')
+    parser.add_argument('--no-upload-pt', dest='upload_pt', action='store_false', default=None,
+                        help='do not upload public test output')
     parser.add_argument('--ssh-host', help='SSH host')
     parser.add_argument('--ssh-port', type=int, default=None, help='SSH port (default: 22)')
     parser.add_argument('--ssh-retries', type=int, default=None,
@@ -231,22 +257,27 @@ if __name__ == '__main__':
 
     out_value = _pick(args.out, cfg, 'out', DEFAULT_CONFIG['out'])
     if os.path.isabs(out_value):
-        out_dir = out_value
+        out_base = out_value
     elif args.out is not None:
-        out_dir = os.path.abspath(out_value)
+        out_base = os.path.abspath(out_value)
     else:
-        out_dir = os.path.abspath(os.path.join(ROOT, out_value))
+        out_base = os.path.abspath(os.path.join(ROOT, out_value))
 
+    live = bool(_pick(args.live, cfg, 'live', DEFAULT_CONFIG['live']))
     pt = bool(_pick(args.pt, cfg, 'pt', DEFAULT_CONFIG['pt']))
+    if not live and not pt:
+        parser.error('at least one of live/pt must be enabled')
     no_sync = bool(_pick(args.no_sync, cfg, 'no_sync', DEFAULT_CONFIG['no_sync']))
     output_gameparams = bool(_pick(args.output_gameparams, cfg, 'output_gameparams', DEFAULT_CONFIG['output_gameparams']))
     client_value = _pick(args.client, cfg, 'client', DEFAULT_CONFIG['client'])
     if client_value:
-        client_dir = os.path.abspath(client_value) if args.client is not None else os.path.abspath(os.path.join(ROOT, client_value))
+        client_root = os.path.abspath(client_value) if args.client is not None else os.path.abspath(os.path.join(ROOT, client_value))
     else:
-        client_dir = os.path.join(ROOT, '.client', 'pt' if pt else 'live')
+        client_root = os.path.join(ROOT, '.client')
 
     upload = bool(_pick(args.upload, cfg, 'upload', DEFAULT_CONFIG['upload']))
+    upload_live = bool(_pick(args.upload_live, cfg, 'upload_live', DEFAULT_CONFIG['upload_live']))
+    upload_pt = bool(_pick(args.upload_pt, cfg, 'upload_pt', DEFAULT_CONFIG['upload_pt']))
     ssh_host = str(_pick(args.ssh_host, cfg, 'ssh_host', DEFAULT_CONFIG['ssh_host']))
     ssh_port = int(_pick(args.ssh_port, cfg, 'ssh_port', DEFAULT_CONFIG['ssh_port']))
     ssh_retries = int(_pick(args.ssh_retries, cfg, 'ssh_retries', DEFAULT_CONFIG['ssh_retries']))
@@ -255,51 +286,62 @@ if __name__ == '__main__':
     ssh_password = str(_pick(args.ssh_password, cfg, 'ssh_password', DEFAULT_CONFIG['ssh_password']))
     ssh_remote = str(_pick(args.ssh_remote, cfg, 'ssh_remote', DEFAULT_CONFIG['ssh_remote']))
 
-    if upload and (not ssh_host or not ssh_remote):
+    any_upload = upload and ((live and upload_live) or (pt and upload_pt))
+    if any_upload and (not ssh_host or not ssh_remote):
         parser.error('--upload requires --ssh-host and --ssh-remote (CLI or config.json)')
 
     os.chdir(SCRIPTS)
 
     try:
-        version = None
-        need_build = True
-        if not no_sync:
-            info = sync_client(PT_GAME if pt else LIVE_GAME, client_dir)
-            version = info.get('version')
-            if info.get('up_to_date') and _output_is_current(out_dir, version, output_gameparams):
-                need_build = False
-            elif info.get('up_to_date'):
-                log("Output {} is missing or outdated for {}".format(out_dir, version))
+        for mode_key, game_id, out_subdir, client_subdir in MODE_SPECS:
+            if not (live if mode_key == 'live' else pt):
+                continue
+            client_dir = os.path.join(client_root, client_subdir)
+            out_dir = os.path.join(out_base, out_subdir)
+            log("=== {} ({}) ===".format(mode_key, game_id))
 
-        if need_build:
-            build_output(client_dir, out_dir, output_gameparams)
-            _write_json(os.path.join(out_dir, BUILD_MARKER), {
-                'version': version,
-                'output_gameparams': bool(output_gameparams),
-                'built_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-            })
-        else:
-            log("No update ({}), skipping build".format(version))
-        log("Done: {}".format(out_dir))
+            version = None
+            need_build = True
+            if not no_sync:
+                info = sync_client(game_id, client_dir)
+                version = info.get('version')
+                if info.get('up_to_date') and _output_is_current(out_dir, version, output_gameparams):
+                    need_build = False
+                elif info.get('up_to_date'):
+                    log("Output {} is missing or outdated for {}".format(out_dir, version))
 
-        if upload:
-            need_upload = need_build or version is None or not _upload_is_current(
-                out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remote)
-            if need_upload:
-                from upload import upload_dir
-                log("Uploading {} to {}@{}:{}".format(out_dir, ssh_user, ssh_host, ssh_remote))
-                upload_dir(out_dir, ssh_host, ssh_remote, user=ssh_user, port=ssh_port,
-                           key_file=ssh_key, password=ssh_password, retries=ssh_retries, log=log)
-                _write_json(os.path.join(out_dir, UPLOAD_MARKER), {
+            if need_build:
+                build_output(client_dir, out_dir, output_gameparams)
+                _write_json(os.path.join(out_dir, BUILD_MARKER), {
                     'version': version,
-                    'host': ssh_host,
-                    'port': ssh_port,
-                    'user': ssh_user,
-                    'remote': ssh_remote,
-                    'uploaded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                    'output_gameparams': bool(output_gameparams),
+                    'built_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                 })
             else:
-                log("Upload already up to date for {}, skipping upload".format(version))
+                log("No update ({}), skipping build".format(version))
+            log("Done: {}".format(out_dir))
+
+            mode_upload = upload and (upload_live if mode_key == 'live' else upload_pt)
+            if mode_upload:
+                remote_root = ssh_remote.rstrip('/') or '/'
+                remote_dir = posixpath.join(remote_root, out_subdir)
+                need_upload = need_build or version is None or not _upload_is_current(
+                    out_dir, version, ssh_host, ssh_port, ssh_user, remote_dir)
+                if need_upload:
+                    from upload import upload_dir
+                    log("Uploading {} to {}@{}:{}".format(out_dir, ssh_user, ssh_host, remote_dir))
+                    upload_dir(out_dir, ssh_host, remote_dir, user=ssh_user, port=ssh_port,
+                               key_file=ssh_key, password=ssh_password, retries=ssh_retries, log=log)
+                    _write_json(os.path.join(out_dir, UPLOAD_MARKER), {
+                        'version': version,
+                        'host': ssh_host,
+                        'port': ssh_port,
+                        'user': ssh_user,
+                        'remote': remote_dir,
+                        'uploaded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                    })
+                else:
+                    log("Upload already up to date for {}, skipping upload".format(version))
     except Exception as e:
         traceback.print_exc()
         log(e)

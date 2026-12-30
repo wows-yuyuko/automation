@@ -13,7 +13,7 @@ WGC 清单（版本号） → wgc_client.py 按需拉取最小客户端骨架到
         ↓
 wowsunpack（Rust，现场编译）解包 → GameParams 解码 / 文本解码 / 图标打包 / PNG 压缩
         ↓
-out/（默认输出目录） → 可选 SSH 上传到远程目录
+out/{live,public_test}/ → 可选 SSH 上传到远程目录
 ```
 
 - 骨架只包含所需索引、`system_data` / `gui` / `basecontent` / 地图包和 `en`、`zh_sg` 语言文件，不下载 60+ GB 完整客户端。
@@ -80,10 +80,16 @@ python scripts/sync_wgc.py --force                      # 强制重写 vendor/
 ### 基本运行
 
 ```bash
-python scripts/run.py                       # 正式服，输出到 <repo>/out
-python scripts/run.py --out D:/dist         # 指定输出目录
-python scripts/run.py --pt --out D:/dist-pt # 测试服
+python scripts/run.py                       # 默认只跑正式服，输出到 <repo>/out/live
+python scripts/run.py --out D:/dist         # 指定输出根目录，正式服 → D:/dist/live
+python scripts/run.py --pt                  # 同时跑正式服 + 测试服
+python scripts/run.py --no-live --pt        # 只跑测试服，输出到 <repo>/out/public_test
+python scripts/run.py --live --pt --out D:/dist  # 两个都跑 → D:/dist/live 与 D:/dist/public_test
 ```
+
+- 配置里 `live` / `pt` 两个开关：默认 `live: true`、`pt: false`。
+- 两个都启用时按顺序先跑 live 再跑 public_test，分别写入 `out/live` 和 `out/public_test`。
+- 客户端骨架同样按服务器隔离：`.client/live` 与 `.client/pt`（自定义 `client` 目录时为其下的 `live/`、`pt/` 子目录）。
 
 首次运行会从 WGC CDN 下载骨架到 `.client/live`（或 `.client/pt`）：
 
@@ -110,17 +116,22 @@ python scripts/run.py --no-sync
 默认每次运行先查 WGC 清单：
 
 - 有更新（或输出目录缺失、版本标记不匹配、输出选项变化）→ 正常解包/生成并重建输出；
-- 无更新且输出目录已包含对应版本标记（`.wows_build.json`）→ 跳过整个本地解析过程，不重新解包/生成；
+- 无更新且输出目录已包含对应版本标记（`.wows_build.json`）→ 跳过该服务器整个本地解析过程，不重新解包/生成；
+- live 与 public_test 的输出目录、客户端骨架、版本标记均各自独立，互不影响；
 - `--no-sync` 不查更新，始终执行构建；
 - 若已开启上传且该版本此前已成功上传到同一目标（`.wows_upload.json`），无更新时上传也会跳过；之前上传失败则会重试上传。
 
 ### 命令行参数
 
 ```
-python scripts/run.py [--config <path>] [--out <dir>] [--pt] [--client <dir>]
+python scripts/run.py [--config <path>] [--out <root_dir>]
+                      [--live | --no-live] [--pt | --no-pt]
+                      [--client <root_dir>]
                       [--no-sync]
                       [--output-gameparams | --no-output-gameparams]
                       [--upload | --no-upload]
+                      [--upload-live | --no-upload-live]
+                      [--upload-pt | --no-upload-pt]
                       [--ssh-host <host>] [--ssh-port <port>] [--ssh-retries <n>]
                       [--ssh-user <user>]
                       [--ssh-key <private_key_file>] [--ssh-password <password>]
@@ -136,11 +147,14 @@ python scripts/run.py [--config <path>] [--out <dir>] [--pt] [--client <dir>]
 ```json
 {
   "out": "out",
+  "live": true,
   "pt": false,
   "client": "",
   "no_sync": false,
   "output_gameparams": false,
   "upload": false,
+  "upload_live": true,
+  "upload_pt": true,
   "ssh_host": "",
   "ssh_port": 22,
   "ssh_retries": 3,
@@ -153,12 +167,15 @@ python scripts/run.py [--config <path>] [--out <dir>] [--pt] [--client <dir>]
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `out` | `out` | 输出目录；相对路径按仓库根目录解析，每次构建先清空 |
-| `pt` | `false` | 是否使用测试服（`WOWS.PT.PRODUCTION`） |
-| `client` | `.client/{live,pt}` | 客户端骨架目录；留空用默认 |
+| `out` | `out` | 输出根目录；相对路径按仓库根目录解析，实际输出在 `<out>/live` 与 `<out>/public_test`，每次构建先清空对应子目录 |
+| `live` | `true` | 是否处理正式服（`WOWS.WW.PRODUCTION`） |
+| `pt` | `false` | 是否处理公开测试服（`WOWS.PT.PRODUCTION`），与 `live` 同时开启时两个都跑 |
+| `client` | `.client` | 客户端骨架根目录；实际使用其下 `live/`、`pt/` 子目录，留空默认 `.client` |
 | `no_sync` | `false` | 跳过 WGC 版本同步，直接用现有骨架 |
 | `output_gameparams` | `false` | 是否把 `GameParams.data` 放进输出目录 |
-| `upload` | `false` | 构建完成后是否通过 SSH 上传 |
+| `upload` | `false` | SSH 上传总开关 |
+| `upload_live` | `true` | `upload` 开启时是否上传 live 输出 |
+| `upload_pt` | `true` | `upload` 开启时是否上传 public_test 输出 |
 | `ssh_host` / `ssh_port` / `ssh_user` | 空 / `22` / 当前系统用户 | SSH 目标 |
 | `ssh_retries` | `3` | SSH 上传失败后的重试次数（最多 4 次尝试） |
 | `ssh_key` / `ssh_password` | 空 | 私钥文件路径或密码（`ssh_key` 优先） |
@@ -166,7 +183,7 @@ python scripts/run.py [--config <path>] [--out <dir>] [--pt] [--client <dir>]
 
 ### SSH 上传（可选，默认关闭）
 
-构建成功后把输出目录内容过 SFTP 递归上传到远程目录（自动建目录、覆盖同名文件，不删除远程多余旧文件）：
+构建成功后把对应服务器的输出目录内容过 SFTP 递归上传到远程目录；远程同样按服务器隔离：live 上传到 `<ssh_remote>/live`，PT 上传到 `<ssh_remote>/public_test`（自动建目录、覆盖同名文件，不删除远程多余旧文件）：
 
 ```bash
 # 使用指定私钥文件
@@ -176,15 +193,29 @@ python scripts/run.py --upload \
 
 # 也可写在 config.json 的 ssh_* 字段，之后直接 python scripts/run.py
 # 如配置里开了 upload，可临时用 --no-upload 关闭
+
+# 两个服务器同时跑，但只上传 live（不上传 PT）
+python scripts/run.py --pt --upload \
+  --upload-live --no-upload-pt \
+  --ssh-host example.com --ssh-user deploy \
+  --ssh-key ~/.ssh/id_ed25519 --ssh-remote /var/www/wows/static
 ```
 
-`--upload` 开启时必须提供 `ssh_host` 和 `ssh_remote`（命令行或配置均可），否则启动前直接报错退出。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
+`--upload` 开启时必须提供 `ssh_host` 和 `ssh_remote`（命令行或配置均可），否则启动前直接报错退出。`upload` 是总开关，`upload_live` / `upload_pt` 分别控制 live 与 public_test 是否上传（默认都开启，可用 `--no-upload-live` / `--no-upload-pt` 单独关闭；未启用的服务器不会触发上传和必填校验）。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 
 上传失败会自动重试，默认失败后再重试 3 次（即最多 4 次尝试，间隔 5 秒），可通过 `ssh_retries` 或 `--ssh-retries` 调整。全部尝试都失败时本次运行以非零状态退出，且不会写入上传完成标记，下次运行会再次尝试上传。
 
 ## 输出结构
 
-`scripts/run.py` 写入 `out`（默认 `<repo>/out`，每次构建先清空重建）：
+`scripts/run.py` 写入配置的 `out` 根目录下（默认 `<repo>/out`），按服务器分两个子目录：
+
+```
+out/
+  live/         正式服输出（仅在 live 启用时生成/更新）
+  public_test/  测试服输出（仅在 pt 启用时生成/更新）
+```
+
+每个子目录内部结构相同（每次构建先清空对应子目录）：
 
 ```
 assets/            achievements/ ammo/ camouflages/ consumables/ flags/
@@ -208,8 +239,8 @@ constants/
 
 | 路径 | 说明 |
 |---|---|
-| `.client/` | 客户端骨架缓存（live / pt），已 gitignore |
-| `out/` | 默认输出目录，已 gitignore |
+| `.client/` | 客户端骨架缓存，按服务器隔离为 `live/` 与 `pt/`，已 gitignore |
+| `out/` | 默认输出根目录，下面分 `live/` 与 `public_test/`，已 gitignore |
 | `.cargo-target/` | Rust 编译缓存，已 gitignore |
 | `vendor/wgc_download/` | wgc-download 源码，随仓库提交 |
 | `vendor/wowsunpack/` | 编译出的 wowsunpack 二进制，已 gitignore |

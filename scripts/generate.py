@@ -1288,7 +1288,7 @@ class WoWsGenerate:
 
         for key in self._lang.keys():
             # get all modifiers
-            if self._match(key, ['IDS_PARAMS_MODIFIER_', 'IDS_MODULE_TYPE_', 'IDS_CAROUSEL_APPLIED_', 'IDS_SHIP_PARAM_', 'IDS_SKILL_', 'IDS_DOCK_RAGE_MODE_'], lambda x, y: x.startswith(y)):
+            if self._match(key, ['IDS_PARAMS_MODIFIER_', 'IDS_MODULE_TYPE_', 'IDS_CAROUSEL_APPLIED_', 'IDS_SHIP_PARAM_', 'IDS_SKILL_', 'IDS_DOCK_RAGE_MODE_', 'IDS_TALENT_'], lambda x, y: x.startswith(y)):
                 self._lang_keys.append(key)
             self._lang_keys += self._unpack_language()
 
