@@ -6,13 +6,12 @@
   "no_sync": false,
   "output_gameparams": false,
   "upload": false,
-  "upload_live": true,
-  "upload_pt": true,
   "ssh_host": "",
   "ssh_port": 22,
   "ssh_retries": 3,
   "ssh_user": "",
   "ssh_key": "",
   "ssh_password": "",
-  "ssh_remote": ""
+  "ssh_remote_live": "",
+  "ssh_remote_pt": ""
 }

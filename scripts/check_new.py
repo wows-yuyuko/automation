@@ -5,6 +5,7 @@ Set `new` to true if it is a new item. Remove `new` if it is not a new item.
 
 import json
 import os
+import zstandard as zstd
 
 
 def compare_new(public_test: bool) -> None:
@@ -21,8 +22,8 @@ def compare_new(public_test: bool) -> None:
         wowsinfo = json.load(info)
     with open(backup_file, 'r', encoding='utf8') as info_old:
         wowsinfo_bak = json.load(info_old)
-    with open(os.path.join('lang', 'en.json'), 'r', encoding='utf8') as lang:
-        english_lang = json.load(lang)
+    with open(os.path.join('lang', 'en.json.zst'), 'rb') as lang:
+        english_lang = json.loads(zstd.ZstdDecompressor().decompress(lang.read()).decode('utf8'))
 
     with open('changes.log', 'w', encoding='utf8') as changes:
         has_changes = False

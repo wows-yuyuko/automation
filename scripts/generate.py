@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 from typing import List, Callable
+import zstandard as zstd
 from additional import merge_additional
 
 
@@ -72,6 +73,11 @@ class WoWsGenerate:
         with open(filename, 'w', encoding='utf8') as f:
             json_str = json.dumps(data, ensure_ascii=False)
             f.write(json_str)
+
+    def _write_json_zst(self, data: dict, filename: str):
+        raw = json.dumps(data, ensure_ascii=False).encode('utf8')
+        with open(filename, 'wb') as f:
+            f.write(zstd.ZstdCompressor(level=10).compress(raw))
 
     def _sizeof_json(self, filename: str) -> float:
         """
@@ -1312,7 +1318,7 @@ class WoWsGenerate:
             shutil.rmtree('lang')
         os.makedirs('lang')
         for lang in all_langs_keys:
-            self._write_json(lang_file[lang], os.path.join('lang', '{}.json'.format(lang)))
+            self._write_json_zst(lang_file[lang], os.path.join('lang', '{}.json.zst'.format(lang)))
 
         # game_maps = self._unpack_game_map()
         # print("There are {} game maps in the game".format(len(game_maps)))

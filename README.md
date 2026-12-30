@@ -130,12 +130,10 @@ python scripts/run.py [--config <path>] [--out <root_dir>]
                       [--no-sync]
                       [--output-gameparams | --no-output-gameparams]
                       [--upload | --no-upload]
-                      [--upload-live | --no-upload-live]
-                      [--upload-pt | --no-upload-pt]
                       [--ssh-host <host>] [--ssh-port <port>] [--ssh-retries <n>]
                       [--ssh-user <user>]
                       [--ssh-key <private_key_file>] [--ssh-password <password>]
-                      [--ssh-remote <remote_dir>]
+                      [--ssh-remote-live <remote_dir>] [--ssh-remote-pt <remote_dir>]
 ```
 
 命令行参数优先于配置文件。
@@ -153,15 +151,14 @@ python scripts/run.py [--config <path>] [--out <root_dir>]
   "no_sync": false,
   "output_gameparams": false,
   "upload": false,
-  "upload_live": true,
-  "upload_pt": true,
   "ssh_host": "",
   "ssh_port": 22,
   "ssh_retries": 3,
   "ssh_user": "",
   "ssh_key": "",
   "ssh_password": "",
-  "ssh_remote": ""
+  "ssh_remote_live": "",
+  "ssh_remote_pt": ""
 }
 ```
 
@@ -174,34 +171,38 @@ python scripts/run.py [--config <path>] [--out <root_dir>]
 | `no_sync` | `false` | 跳过 WGC 版本同步，直接用现有骨架 |
 | `output_gameparams` | `false` | 是否把 `GameParams.data` 放进输出目录 |
 | `upload` | `false` | SSH 上传总开关 |
-| `upload_live` | `true` | `upload` 开启时是否上传 live 输出 |
-| `upload_pt` | `true` | `upload` 开启时是否上传 public_test 输出 |
 | `ssh_host` / `ssh_port` / `ssh_user` | 空 / `22` / 当前系统用户 | SSH 目标 |
 | `ssh_retries` | `3` | SSH 上传失败后的重试次数（最多 4 次尝试） |
 | `ssh_key` / `ssh_password` | 空 | 私钥文件路径或密码（`ssh_key` 优先） |
-| `ssh_remote` | 空 | 远程目标目录 |
+| `ssh_remote_live` | 空 | live 输出上传的远程目标目录；留空表示 live 不上传（内容直接上传到该目录，不再追加 `live/`） |
+| `ssh_remote_pt` | 空 | public_test 输出上传的远程目标目录；留空表示 PT 不上传（内容直接上传到该目录，不再追加 `public_test/`） |
 
 ### SSH 上传（可选，默认关闭）
 
-构建成功后把对应服务器的输出目录内容过 SFTP 递归上传到远程目录；远程同样按服务器隔离：live 上传到 `<ssh_remote>/live`，PT 上传到 `<ssh_remote>/public_test`（自动建目录、覆盖同名文件，不删除远程多余旧文件）：
+构建成功后把对应服务器的输出目录内容过 SFTP 递归上传到各自的远程目录：live 上传到 `ssh_remote_live`，PT 上传到 `ssh_remote_pt`（内容直接放在指定目录下，不再追加 `live/` 或 `public_test/`；自动建目录、覆盖同名文件，不删除远程多余旧文件）：
 
 ```bash
-# 使用指定私钥文件
+# 只跑 live 并上传到指定目录
 python scripts/run.py --upload \
   --ssh-host example.com --ssh-user deploy --ssh-port 22 \
-  --ssh-key ~/.ssh/id_ed25519 --ssh-remote /var/www/wows/static
+  --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
 
 # 也可写在 config.json 的 ssh_* 字段，之后直接 python scripts/run.py
 # 如配置里开了 upload，可临时用 --no-upload 关闭
 
-# 两个服务器同时跑，但只上传 live（不上传 PT）
+# 两个服务器同时跑，分别上传到不同目录
 python scripts/run.py --pt --upload \
-  --upload-live --no-upload-pt \
   --ssh-host example.com --ssh-user deploy \
-  --ssh-key ~/.ssh/id_ed25519 --ssh-remote /var/www/wows/static
+  --ssh-key ~/.ssh/id_ed25519 \
+  --ssh-remote-live /var/www/wows-live --ssh-remote-pt /var/www/wows-pt
+
+# 两个服务器同时跑，但只上传 live（ssh_remote_pt 留空即不上传 PT）
+python scripts/run.py --pt --upload \
+  --ssh-host example.com --ssh-user deploy \
+  --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
 ```
 
-`--upload` 开启时必须提供 `ssh_host` 和 `ssh_remote`（命令行或配置均可），否则启动前直接报错退出。`upload` 是总开关，`upload_live` / `upload_pt` 分别控制 live 与 public_test 是否上传（默认都开启，可用 `--no-upload-live` / `--no-upload-pt` 单独关闭；未启用的服务器不会触发上传和必填校验）。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
+`upload` 是总开关（默认关闭）。开启后，`ssh_remote_live` / `ssh_remote_pt` 哪个为空，对应的服务器就不上传；两者都非空时分别上传到各自目录。只要至少一个启用中的服务器配置了远程目录，就必须提供 `ssh_host`（命令行或配置均可），否则启动前直接报错退出。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 
 上传失败会自动重试，默认失败后再重试 3 次（即最多 4 次尝试，间隔 5 秒），可通过 `ssh_retries` 或 `--ssh-retries` 调整。全部尝试都失败时本次运行以非零状态退出，且不会写入上传完成标记，下次运行会再次尝试上传。
 
@@ -226,7 +227,7 @@ ribbons/           ribbon_*.png + subribbons/
 ship-silhouettes/  <shipIndex>.png
 spaces_map/<space>/ space.settings, minimap.png, minimap_water.png, screen.png,
                    underwater.png, macro.png
-lang/              en.json, zh_sg.json（按语言分文件）
+lang/              en.json.zst, zh_sg.json.zst（按语言分文件，zstd 压缩）
 scripts/
 constants/
 ```

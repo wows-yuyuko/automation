@@ -2,7 +2,6 @@ import argparse
 import getpass
 import json
 import os
-import posixpath
 import shutil
 import subprocess
 import sys
@@ -174,15 +173,14 @@ DEFAULT_CONFIG = {
     'no_sync': False,
     'output_gameparams': False,
     'upload': False,
-    'upload_live': True,
-    'upload_pt': True,
     'ssh_host': '',
     'ssh_port': 22,
     'ssh_retries': 3,
     'ssh_user': '',
     'ssh_key': '',
     'ssh_password': '',
-    'ssh_remote': '',
+    'ssh_remote_live': '',
+    'ssh_remote_pt': '',
 }
 
 
@@ -235,14 +233,6 @@ if __name__ == '__main__':
                         help='enable SSH upload after build (disabled by default)')
     parser.add_argument('--no-upload', dest='upload', action='store_false', default=None,
                         help='disable upload even if enabled in config')
-    parser.add_argument('--upload-live', dest='upload_live', action='store_true', default=None,
-                        help='upload live output when upload is enabled (default: true)')
-    parser.add_argument('--no-upload-live', dest='upload_live', action='store_false', default=None,
-                        help='do not upload live output')
-    parser.add_argument('--upload-pt', dest='upload_pt', action='store_true', default=None,
-                        help='upload public test output when upload is enabled (default: true)')
-    parser.add_argument('--no-upload-pt', dest='upload_pt', action='store_false', default=None,
-                        help='do not upload public test output')
     parser.add_argument('--ssh-host', help='SSH host')
     parser.add_argument('--ssh-port', type=int, default=None, help='SSH port (default: 22)')
     parser.add_argument('--ssh-retries', type=int, default=None,
@@ -250,7 +240,8 @@ if __name__ == '__main__':
     parser.add_argument('--ssh-user', default=None, help='SSH user (default: current OS user)')
     parser.add_argument('--ssh-key', help='SSH private key file (e.g. ~/.ssh/id_ed25519)')
     parser.add_argument('--ssh-password', help='SSH password (used when --ssh-key is not given)')
-    parser.add_argument('--ssh-remote', help='remote target directory')
+    parser.add_argument('--ssh-remote-live', help='remote target directory for live output')
+    parser.add_argument('--ssh-remote-pt', help='remote target directory for public test output')
     args = parser.parse_args()
 
     cfg = load_config(os.path.abspath(args.config))
@@ -276,19 +267,18 @@ if __name__ == '__main__':
         client_root = os.path.join(ROOT, '.client')
 
     upload = bool(_pick(args.upload, cfg, 'upload', DEFAULT_CONFIG['upload']))
-    upload_live = bool(_pick(args.upload_live, cfg, 'upload_live', DEFAULT_CONFIG['upload_live']))
-    upload_pt = bool(_pick(args.upload_pt, cfg, 'upload_pt', DEFAULT_CONFIG['upload_pt']))
     ssh_host = str(_pick(args.ssh_host, cfg, 'ssh_host', DEFAULT_CONFIG['ssh_host']))
     ssh_port = int(_pick(args.ssh_port, cfg, 'ssh_port', DEFAULT_CONFIG['ssh_port']))
     ssh_retries = int(_pick(args.ssh_retries, cfg, 'ssh_retries', DEFAULT_CONFIG['ssh_retries']))
     ssh_user = str(_pick(args.ssh_user, cfg, 'ssh_user', DEFAULT_CONFIG['ssh_user'])) or getpass.getuser()
     ssh_key = str(_pick(args.ssh_key, cfg, 'ssh_key', DEFAULT_CONFIG['ssh_key']))
     ssh_password = str(_pick(args.ssh_password, cfg, 'ssh_password', DEFAULT_CONFIG['ssh_password']))
-    ssh_remote = str(_pick(args.ssh_remote, cfg, 'ssh_remote', DEFAULT_CONFIG['ssh_remote']))
+    ssh_remote_live = str(_pick(args.ssh_remote_live, cfg, 'ssh_remote_live', DEFAULT_CONFIG['ssh_remote_live']))
+    ssh_remote_pt = str(_pick(args.ssh_remote_pt, cfg, 'ssh_remote_pt', DEFAULT_CONFIG['ssh_remote_pt']))
 
-    any_upload = upload and ((live and upload_live) or (pt and upload_pt))
-    if any_upload and (not ssh_host or not ssh_remote):
-        parser.error('--upload requires --ssh-host and --ssh-remote (CLI or config.json)')
+    will_upload = upload and ((live and ssh_remote_live) or (pt and ssh_remote_pt))
+    if will_upload and not ssh_host:
+        parser.error('--upload requires --ssh-host (CLI or config.json)')
 
     os.chdir(SCRIPTS)
 
@@ -321,10 +311,10 @@ if __name__ == '__main__':
                 log("No update ({}), skipping build".format(version))
             log("Done: {}".format(out_dir))
 
-            mode_upload = upload and (upload_live if mode_key == 'live' else upload_pt)
-            if mode_upload:
-                remote_root = ssh_remote.rstrip('/') or '/'
-                remote_dir = posixpath.join(remote_root, out_subdir)
+            remote_dir = ssh_remote_live if mode_key == 'live' else ssh_remote_pt
+            if upload and not remote_dir:
+                log("ssh_remote_{} is empty, skipping upload".format(mode_key))
+            if upload and remote_dir:
                 need_upload = need_build or version is None or not _upload_is_current(
                     out_dir, version, ssh_host, ssh_port, ssh_user, remote_dir)
                 if need_upload:
