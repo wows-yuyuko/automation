@@ -1,9 +1,217 @@
 # WoWs Automation
-Automate game update and generate data from GameParams.
 
-This repo supports both live and public test. You only need to install dependencies and setup `email.config` (email, password & sender) to receive updates sent to your email.
+自动同步《战舰世界》版本并从游戏资源中提取数据与静态资源（无需安装完整客户端）。
 
-All assets and data are provided by Wargaming.net.
+> 本项目基于 [wowsinfo/automation](https://github.com/wowsinfo/automation) 修改而来，在此基础上增加了免完整客户端（WGC CDN 按需拉取）、Rust 版 wowsunpack 解包、输出布局重组、无更新跳过构建以及 SSH 上传等功能。
 
-## pngquant
-This library is for png compression, https://pngquant.org/
+支持正式服（live）与公开测试服（PT）。所有资源与数据版权归 Wargaming.net 所有。
+
+## 工作原理
+
+```
+WGC 清单（版本号） → wgc_client.py 按需拉取最小客户端骨架到 .client/{live,pt}
+        ↓
+wowsunpack（Rust，现场编译）解包 → GameParams 解码 / 文本解码 / 图标打包 / PNG 压缩
+        ↓
+out/（默认输出目录） → 可选 SSH 上传到远程目录
+```
+
+- 骨架只包含所需索引、`system_data` / `gui` / `basecontent` / 地图包和 `en`、`zh_sg` 语言文件，不下载 60+ GB 完整客户端。
+- 每次运行都会查询 WGC 清单：版本未变时直接跳过下载；版本更新时只补拉新增/变化的文件，并清理上游删除的文件。
+- 风格与资源清单均为通配/目录搬运，游戏新增舰船、图标、勋带、剪影、地图等一般无需改代码。
+
+## 环境要求与部署
+
+### 1. Python 依赖
+
+需要 Python 3.8+（建议直接用虚拟环境）：
+
+```bash
+python -m venv .env
+# Windows
+.env/Scripts/python.exe -m pip install -r requirements.txt
+# Linux / WSL
+.env/bin/python -m pip install -r requirements.txt
+```
+
+依赖项：`requests`、`py7zr>=1.0`、`paramiko>=3.0`（SSH 上传用）。
+
+### 2. Rust 与 wowsunpack
+
+解包使用 [wows-toolkit](https://github.com/wows-toolkit/wows-toolkit) 的 `wowsunpack` 命令行程序（Rust 版，不再使用旧的 pip `wowsunpack`）。需要本机有 `cargo`，并把 `wows-toolkit` 源码克隆到本仓库同级目录（或任意位置用环境变量 `WOWS_TOOLKIT_DIR` 指定）：
+
+```bash
+git clone https://github.com/wows-toolkit/wows-toolkit ../wows-toolkit
+```
+
+编译并安装到 `vendor/wowsunpack/wowsunpack(.exe)`：
+
+```bash
+python scripts/build_wowsunpack.py            # 已存在二进制时直接复用
+python scripts/build_wowsunpack.py --force    # 重新编译
+```
+
+- 如果 `vendor/wowsunpack/` 下缺少二进制，运行主流程时会自动触发编译（首次编译约 10 分钟，缓存到 `.cargo-target/`）。
+- 也可以用环境变量 `WOWSUNPACK_BIN=/path/to/wowsunpack` 直接指定现成二进制，跳过编译。
+- Linux/WSL：在 Linux 环境下执行同样的编译脚本即可得到 Linux 二进制；`unpack.py`、`generate.py`、上传等其余步骤均为纯 Python，跨平台可用。Windows 编译出的 exe 不能给 Linux 用，反之亦然。
+
+### 3. pngquant（可选）
+
+用于压缩 `assets/` 下的 PNG，缺失时自动跳过、不影响出数据：
+
+- Windows：把 `pngquant.exe` 放到 `pngquant/` 目录。
+- Linux：`apt install pngquant`，或把可执行文件放到 `pngquant/pngquant`。
+
+### 4. wgc-download（已内置）
+
+`vendor/wgc_download/` 是 [Monstrofil/wgc-download](https://github.com/Monstrofil/wgc-download) 的 vendored 源码，仓库已自带，一般无需额外操作。需要跟随上游更新时执行：
+
+```bash
+python scripts/sync_wgc.py                              # 从 GitHub 拉取最新
+python scripts/sync_wgc.py --source ../wgc-download     # 改用本地克隆
+python scripts/sync_wgc.py --check                      # 只检查是否有新提交
+python scripts/sync_wgc.py --force                      # 强制重写 vendor/
+```
+
+当前记录的 commit 见 `vendor/wgc_download/UPSTREAM.json`。
+
+## 使用方法
+
+### 基本运行
+
+```bash
+python scripts/run.py                       # 正式服，输出到 <repo>/out
+python scripts/run.py --out D:/dist         # 指定输出目录
+python scripts/run.py --pt --out D:/dist-pt # 测试服
+```
+
+首次运行会从 WGC CDN 下载骨架到 `.client/live`（或 `.client/pt`）：
+
+| 分片 | 内容 | 约大小 |
+|---|---|---|
+| `client` | `system_data`、`gui`、`basecontent` 及其 idx | ~5.6 GB |
+| `locale` | `en`、`zh_sg` 的 `global.mo` | 几 MB |
+| `sdcontent` | 全部地图包（`spaces_*` / `e15_*` 等）及 idx | ~21.7 GB |
+
+默认全量骨架约 27 GB，可按需裁剪，例如只要数据/图标、不要地图：
+
+```bash
+python scripts/wgc_client.py WOWS.WW.PRODUCTION -d .client/live --packages system_data,gui,basecontent
+```
+
+之后用 `--no-sync` 跳过版本检查直接使用现有骨架（该模式无法判断版本，会始终重新构建）：
+
+```bash
+python scripts/run.py --no-sync
+```
+
+### 无更新跳过构建
+
+默认每次运行先查 WGC 清单：
+
+- 有更新（或输出目录缺失、版本标记不匹配、输出选项变化）→ 正常解包/生成并重建输出；
+- 无更新且输出目录已包含对应版本标记（`.wows_build.json`）→ 跳过整个本地解析过程，不重新解包/生成；
+- `--no-sync` 不查更新，始终执行构建；
+- 若已开启上传且该版本此前已成功上传到同一目标（`.wows_upload.json`），无更新时上传也会跳过；之前上传失败则会重试上传。
+
+### 命令行参数
+
+```
+python scripts/run.py [--config <path>] [--out <dir>] [--pt] [--client <dir>]
+                      [--no-sync]
+                      [--output-gameparams | --no-output-gameparams]
+                      [--upload | --no-upload]
+                      [--ssh-host <host>] [--ssh-port <port>] [--ssh-retries <n>]
+                      [--ssh-user <user>]
+                      [--ssh-key <private_key_file>] [--ssh-password <password>]
+                      [--ssh-remote <remote_dir>]
+```
+
+命令行参数优先于配置文件。
+
+### 配置文件
+
+默认读取仓库根目录的 `config.json`（可用 `--config` 指定其他文件）：
+
+```json
+{
+  "out": "out",
+  "pt": false,
+  "client": "",
+  "no_sync": false,
+  "output_gameparams": false,
+  "upload": false,
+  "ssh_host": "",
+  "ssh_port": 22,
+  "ssh_retries": 3,
+  "ssh_user": "",
+  "ssh_key": "",
+  "ssh_password": "",
+  "ssh_remote": ""
+}
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `out` | `out` | 输出目录；相对路径按仓库根目录解析，每次构建先清空 |
+| `pt` | `false` | 是否使用测试服（`WOWS.PT.PRODUCTION`） |
+| `client` | `.client/{live,pt}` | 客户端骨架目录；留空用默认 |
+| `no_sync` | `false` | 跳过 WGC 版本同步，直接用现有骨架 |
+| `output_gameparams` | `false` | 是否把 `GameParams.data` 放进输出目录 |
+| `upload` | `false` | 构建完成后是否通过 SSH 上传 |
+| `ssh_host` / `ssh_port` / `ssh_user` | 空 / `22` / 当前系统用户 | SSH 目标 |
+| `ssh_retries` | `3` | SSH 上传失败后的重试次数（最多 4 次尝试） |
+| `ssh_key` / `ssh_password` | 空 | 私钥文件路径或密码（`ssh_key` 优先） |
+| `ssh_remote` | 空 | 远程目标目录 |
+
+### SSH 上传（可选，默认关闭）
+
+构建成功后把输出目录内容过 SFTP 递归上传到远程目录（自动建目录、覆盖同名文件，不删除远程多余旧文件）：
+
+```bash
+# 使用指定私钥文件
+python scripts/run.py --upload \
+  --ssh-host example.com --ssh-user deploy --ssh-port 22 \
+  --ssh-key ~/.ssh/id_ed25519 --ssh-remote /var/www/wows/static
+
+# 也可写在 config.json 的 ssh_* 字段，之后直接 python scripts/run.py
+# 如配置里开了 upload，可临时用 --no-upload 关闭
+```
+
+`--upload` 开启时必须提供 `ssh_host` 和 `ssh_remote`（命令行或配置均可），否则启动前直接报错退出。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
+
+上传失败会自动重试，默认失败后再重试 3 次（即最多 4 次尝试，间隔 5 秒），可通过 `ssh_retries` 或 `--ssh-retries` 调整。全部尝试都失败时本次运行以非零状态退出，且不会写入上传完成标记，下次运行会再次尝试上传。
+
+## 输出结构
+
+`scripts/run.py` 写入 `out`（默认 `<repo>/out`，每次构建先清空重建）：
+
+```
+assets/            achievements/ ammo/ camouflages/ consumables/ flags/
+                   modules/ permoflages/ ships/ skills/ upgrades/
+battle_hud/        buff/ icon_frag/
+minimap-type/      plane/ (own_tactical_map.png + airsupport/ consumables/ controllable/)
+ribbons/           ribbon_*.png + subribbons/
+ship-silhouettes/  <shipIndex>.png
+spaces/<space>/    space.settings, minimap.png, minimap_water.png, screen.png,
+                   underwater.png, macro.png
+lang/              en.json, zh_sg.json（按语言分文件）
+scripts/
+constants/
+```
+
+- `GameParams.data` 仅在 `output_gameparams` 为 `true`（或传 `--output-gameparams`）时输出，默认不输出。
+- `wowsinfo.json`、`camoboost.json`、`dog_tag.json` 等中间产物留在 `scripts/` 工作目录，不进入输出目录。
+- `.wows_build.json` / `.wows_upload.json` 是位于输出目录内的构建/上传状态标记，仅用于跳过无更新时的重复执行，上传时会自动跳过 `.wows_*` 文件。
+
+## 目录说明
+
+| 路径 | 说明 |
+|---|---|
+| `.client/` | 客户端骨架缓存（live / pt），已 gitignore |
+| `out/` | 默认输出目录，已 gitignore |
+| `.cargo-target/` | Rust 编译缓存，已 gitignore |
+| `vendor/wgc_download/` | wgc-download 源码，随仓库提交 |
+| `vendor/wowsunpack/` | 编译出的 wowsunpack 二进制，已 gitignore |
+| `pngquant/` | 可选 PNG 压缩工具 |
+| `logs/` | 按日期记录的运行日志 |

@@ -14,5 +14,10 @@ gui/
 langs/
 spaces/
 scripts/
+battle_hud/
+minimap-type/
+ribbons/
+ship-silhouettes/
+lang/
 __pycache__/
-app/assets/
+app/

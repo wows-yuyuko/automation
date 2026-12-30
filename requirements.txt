@@ -1,5 +1,5 @@
 autopep8
 ipykernel
 requests
-wowsunpack==0.1.10
-requests
+py7zr>=1.0
+paramiko>=3.0

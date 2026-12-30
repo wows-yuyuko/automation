@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import re
+import shutil
 from typing import List, Callable
 from additional import merge_additional
 
@@ -53,7 +54,7 @@ class WoWsGenerate:
                 continue
 
             lang = lang.replace('_lang.json', '')
-            if not lang in ['en', 'ja', 'zh_sg', 'zh_tw']:
+            if not lang in ['en', 'zh_sg']:
                 continue
             print('Reading language {}...'.format(lang))
             lang_dict[lang] = self._read_lang(lang)
@@ -1306,7 +1307,12 @@ class WoWsGenerate:
                 # TODO: there are too many missing keys, there are seems to be lots of missing data
                 # TODO: maybe, we need to validate language key everytime we generate it, we should allow missing data
                 print('Missing {}'.format(key))
-        self._write_json(lang_file, 'lang.json')
+        # one file per language (no longer merged into a single lang.json)
+        if os.path.exists('lang'):
+            shutil.rmtree('lang')
+        os.makedirs('lang')
+        for lang in all_langs_keys:
+            self._write_json(lang_file[lang], os.path.join('lang', '{}.json'.format(lang)))
 
         # game_maps = self._unpack_game_map()
         # print("There are {} game maps in the game".format(len(game_maps)))

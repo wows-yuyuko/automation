@@ -21,8 +21,8 @@ def compare_new(public_test: bool) -> None:
         wowsinfo = json.load(info)
     with open(backup_file, 'r', encoding='utf8') as info_old:
         wowsinfo_bak = json.load(info_old)
-    with open('lang.json', 'r', encoding='utf8') as lang:
-        english_lang = json.load(lang)['en']
+    with open(os.path.join('lang', 'en.json'), 'r', encoding='utf8') as lang:
+        english_lang = json.load(lang)
 
     with open('changes.log', 'w', encoding='utf8') as changes:
         has_changes = False
