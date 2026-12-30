@@ -24,7 +24,7 @@ SPACE_FILES = ['space.settings', 'minimap.png', 'minimap_water.png', 'screen.png
 BUILD_MARKER = '.wows_build.json'
 UPLOAD_MARKER = '.wows_upload.json'
 REQUIRED_OUTPUT_DIRS = ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes',
-                        'spaces', 'lang', 'scripts', 'constants')
+                        'spaces_map', 'lang', 'scripts', 'constants')
 
 
 def log(message):
@@ -120,7 +120,7 @@ def build_output(client_path: str, out_dir: str, output_gameparams: bool = False
         move('./content/GameParams.data', os.path.join(out_dir, 'GameParams.data'))
     else:
         log("Skip GameParams.data output (output_gameparams=false)")
-    copy_filtered('spaces', os.path.join(out_dir, 'spaces'), SPACE_FILES)
+    copy_filtered('spaces', os.path.join(out_dir, 'spaces_map'), SPACE_FILES)
     move('./scripts', os.path.join(out_dir, 'scripts'))
     move('./gui/data/constants', os.path.join(out_dir, 'constants'))
 

@@ -224,7 +224,7 @@ battle_hud/        buff/ icon_frag/
 minimap-type/      plane/ (own_tactical_map.png + airsupport/ consumables/ controllable/)
 ribbons/           ribbon_*.png + subribbons/
 ship-silhouettes/  <shipIndex>.png
-spaces/<space>/    space.settings, minimap.png, minimap_water.png, screen.png,
+spaces_map/<space>/ space.settings, minimap.png, minimap_water.png, screen.png,
                    underwater.png, macro.png
 lang/              en.json, zh_sg.json（按语言分文件）
 scripts/

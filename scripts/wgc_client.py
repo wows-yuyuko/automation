@@ -79,35 +79,53 @@ def _select_space_entries(entries, latest_bin):
     return idx + pkgs
 
 
-def _extract_entry(archive_url, entry, dest_path):
-    """Stream one entry from the remote .dspkg to dest_path (range request + local decompress)."""
+def _extract_entry(archive_url, entry, dest_path, retries=3, log=print):
+    """Stream one entry from the remote .dspkg to dest_path (range request + local decompress).
+
+    CDN connections can close early mid-body without an exception, so verify both the
+    compressed byte count and decompressed size, and retry the whole range on mismatch.
+    """
     tmp = dest_path + ".part"
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Range": "bytes={}-{}".format(entry["offset"], entry["offset"] + entry["compressed_size"] - 1),
-    }
     filters = entry.get("filters") or []
-    dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters) if filters else None
-    written = 0
-    try:
-        req = urllib.request.Request(archive_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as fp:
-            while True:
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                data = dec.decompress(chunk) if dec is not None else chunk
-                if data:
-                    fp.write(data)
-                    written += len(data)
-        expected = entry["uncompressed_size"]
-        if expected and written != expected:
-            raise RuntimeError("size mismatch for {}: got {}, expected {}".format(entry["filename"], written, expected))
-        os.replace(tmp, dest_path)
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
+    expected_csize = entry.get("compressed_size") or 0
+    expected_size = entry.get("uncompressed_size") or 0
+    attempts = max(0, int(retries)) + 1
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters) if filters else None
+        received = 0
+        written = 0
+        try:
+            req = urllib.request.Request(archive_url, headers={
+                "User-Agent": USER_AGENT,
+                "Range": "bytes={}-{}".format(entry["offset"], entry["offset"] + entry["compressed_size"] - 1),
+            })
+            with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as fp:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    received += len(chunk)
+                    data = dec.decompress(chunk) if dec is not None else chunk
+                    if data:
+                        fp.write(data)
+                        written += len(data)
+            if expected_csize and received != expected_csize:
+                raise RuntimeError("truncated download for {}: got {}/{} compressed bytes".format(
+                    entry["filename"], received, expected_csize))
+            if expected_size and written != expected_size:
+                raise RuntimeError("size mismatch for {}: got {}, expected {}".format(
+                    entry["filename"], written, expected_size))
+            os.replace(tmp, dest_path)
+            return
+        except Exception as e:
+            last_error = e
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            if attempt < attempts:
+                log("  retry {}/{} for {}: {}".format(attempt, attempts - 1, entry["filename"], e))
+                time.sleep(3)
+    raise last_error
 
 
 def _write_game_info(dest, game_id, version):
