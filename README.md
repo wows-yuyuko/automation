@@ -62,7 +62,14 @@ python scripts/build_wowsunpack.py --force    # 重新编译
 - Windows：把 `pngquant.exe` 放到 `pngquant/` 目录。
 - Linux：`apt install pngquant`，或把可执行文件放到 `pngquant/pngquant`。
 
-### 4. wgc-download（已内置）
+### 4. xdelta3（增量更新用）
+默认开启 WGC 增量更新（librsync `.rdiff` 由纯 Python 实现，无需额外工具）；补丁里的 `.xdiff`（xdelta3/VCDIFF）需要 xdelta3：
+
+- `vendor/bin/win64/xdelta3.exe` 已随仓库提供（Windows）
+- Linux：`apt install xdelta3`（或设置环境变量 `XDELTA3_BIN` 指向二进制）
+- 找不到 xdelta3 时会自动回退为全量下载，不影响出数据
+
+### 5. wgc-download（已内置）
 
 `vendor/wgc_download/` 是 [Monstrofil/wgc-download](https://github.com/Monstrofil/wgc-download) 的 vendored 源码，仓库已自带，一般无需额外操作。需要跟随上游更新时执行：
 
@@ -80,18 +87,18 @@ python scripts/sync_wgc.py --force                      # 强制重写 vendor/
 ### 基本运行
 
 ```bash
-python scripts/run.py                       # 默认只跑正式服，输出到 <repo>/out/live
-python scripts/run.py --out D:/dist         # 指定输出根目录，正式服 → D:/dist/live
-python scripts/run.py --pt                  # 同时跑正式服 + 测试服
-python scripts/run.py --no-live --pt        # 只跑测试服，输出到 <repo>/out/public_test
-python scripts/run.py --live --pt --out D:/dist  # 两个都跑 → D:/dist/live 与 D:/dist/public_test
+python scripts/run.py                          # 默认配置：只跑 live，输出 out/live
+python scripts/run.py --out D:/dist            # 输出根目录覆盖：live → D:/dist/live，pt → D:/dist/public_test
+python scripts/run.py --pt                     # 同时跑 live + public_test
+python scripts/run.py --no-live --pt           # 只跑 public_test，输出 out/public_test
 ```
 
-- 配置里 `live` / `pt` 两个开关：默认 `live: true`、`pt: false`。
-- 两个都启用时按顺序先跑 live 再跑 public_test，分别写入 `out/live` 和 `out/public_test`。
-- 客户端骨架同样按服务器隔离：`.client/live` 与 `.client/pt`（自定义 `client` 目录时为其下的 `live/`、`pt/` 子目录）。
+- 正式服与测试服各有独立配置文件：`config.live.json`、`config.pt.json`（可用 `--config-live` / `--config-pt` 指定其他路径）。
+- 每份配置里的 `enabled` 决定是否执行该服务器（默认 live 为 `true`、pt 为 `false`）；命令行 `--live` / `--no-live` / `--pt` / `--no-pt` 可临时覆盖。
+- 两份配置完全独立：`out`、`client`、`download_models`、shipdata、SSH 上传目标等都可以分别设置。
+- 两个都启用时按顺序先跑 live 再跑 public_test。
 
-首次运行会从 WGC CDN 下载骨架到 `.client/live`（或 `.client/pt`）：
+首次运行会从 WGC CDN 下载骨架到对应 `client` 目录（默认 `.client/live` / `.client/pt`）：
 
 | 分片 | 内容 | 约大小 |
 |---|---|---|
@@ -99,10 +106,26 @@ python scripts/run.py --live --pt --out D:/dist  # 两个都跑 → D:/dist/live
 | `locale` | `en`、`zh_sg` 的 `global.mo` | 几 MB |
 | `sdcontent` | 全部地图包（`spaces_*` / `e15_*` 等）及 idx | ~21.7 GB |
 
-默认全量骨架约 27 GB，可按需裁剪，例如只要数据/图标、不要地图：
+默认全量骨架约 27 GB。
+
+#### 下载模型文件开关（`download_models`）
+
+在对应的 `config.live.json` / `config.pt.json` 中设置 `"download_models": true`（或命令行 `--download-models-live` / `--download-models-pt`）后，会额外下载 `wows-exporter-3dmodel` 导出舰船所需的模型资源：
+
+| 下载内容 | 说明 |
+|---|---|
+| 全部 `vehicles*` 包（`vehicles_level*`、`vehicles_exteriors`、`vehicles_pve`、`z_vehicles_events`） | 舰船/挂载的 `.geometry`、`.dd0/.dd1/.dd2/.dds` 贴图、`.anim/.seq/.ssm` 等，约 47.9 GB |
+| `camouflage_0001.pkg` | `content/gameplay/common` 下通用/涂装贴图，约 0.8 GB |
+| 上述包对应的全部 `.idx` | 导出器建 VFS 文件树需要；同时保证每个 idx 都有对应 pkg（避免 wowsunpack 遇到缺失包卡住） |
+| `basecontent_0001.pkg` | 已在默认包中（公共/挂载模型，约 2.9 GB） |
+| `system_data_0001.pkg` | 已在默认包中（`assets.bin`、`GameParams.data`、`camouflages.xml`） |
+
+开启后不论正式服还是测试服，只会下载所选服务器对应的一套；不会下载 `sound` / `crates` / `particles` / `mesh` 等舰船导出不需要的包。关闭该开关后，下次同步会把这些模型文件从骨架中移除。
+
+也可以单独用 `wgc_client.py` 裁骨架：
 
 ```bash
-python scripts/wgc_client.py WOWS.WW.PRODUCTION -d .client/live --packages system_data,gui,basecontent
+python scripts/wgc_client.py WOWS.WW.PRODUCTION -d .client/live --packages system_data,gui,basecontent --download-models
 ```
 
 之后用 `--no-sync` 跳过版本检查直接使用现有骨架（该模式无法判断版本，会始终重新构建）：
@@ -111,75 +134,99 @@ python scripts/wgc_client.py WOWS.WW.PRODUCTION -d .client/live --packages syste
 python scripts/run.py --no-sync
 ```
 
+#### 增量更新（`incremental`，默认开启）
+
+`wgc_client.py` 每次同步时会把本地骨架的版本号（`.wgc_client.json` 的 `version`）作为 `{part}_current_version` 传给 WGC 的 `patches_chain` 接口，拿到 `version_from -> version_to` 的补丁链，并只处理需要的条目：
+
+- 补丁条目形如 `res_packages/<pkg>.<旧版本>.rdiff`（librsync delta）或 `.xdiff`（xdelta3/VCDIFF），会应用到本地对应旧 `.pkg` 上重建新版 `.pkg`；
+- 新增文件（如新地图包 `spaces_*.pkg`、更新后的 `idx`、`global.mo`）作为完整条目直接写入；
+- 与我们的包选集无关的条目（dll、sound、vehicles 等）直接跳过，不下载；
+- 全部步骤完成后，用新的完整归档索引核对每个预期文件存在且大小一致；校验不通过、缺少可用补丁链或应用失败时自动**回退为全量下载**（按大小跳过未变文件），不会中断流程。
+
+实测（live 15.10 → 15.11）本骨架需要的补丁条目约 2.5GB，而全量约 27GB；只有全新地图包和无法差分的文件才会整包下载。关闭增量：`--no-incremental` 或配置 `"incremental": false`。
+
 ### 无更新跳过构建
 
 默认每次运行先查 WGC 清单：
 
-- 有更新（或输出目录缺失、版本标记不匹配、输出选项变化）→ 正常解包/生成并重建输出；
+- 有更新（或输出目录缺失、版本标记不匹配）→ 正常解包/生成并重建输出；
 - 无更新且输出目录已包含对应版本标记（`.wows_build.json`）→ 跳过该服务器整个本地解析过程，不重新解包/生成；
-- live 与 public_test 的输出目录、客户端骨架、版本标记均各自独立，互不影响；
+- live 与 public_test 的配置文件、输出目录、客户端骨架、版本标记均完全独立；
 - `--no-sync` 不查更新，始终执行构建；
 - 若已开启上传且该版本此前已成功上传到同一目标（`.wows_upload.json`），无更新时上传也会跳过；之前上传失败则会重试上传。
 
 ### 命令行参数
 
 ```
-python scripts/run.py [--config <path>] [--out <root_dir>]
-                      [--live | --no-live] [--pt | --no-pt]
-                      [--client <root_dir>]
-                      [--no-sync]
-                      [--output-gameparams | --no-output-gameparams]
+python scripts/run.py [--config-live <path>] [--config-pt <path>]
+                      [--out <root_dir>] [--live | --no-live] [--pt | --no-pt]
+                      [--client <root_dir>] [--no-sync] [--no-incremental]
+                      [--download-models-live | --no-download-models-live]
+                      [--download-models-pt | --no-download-models-pt]
+                      [--shipdata-live | --no-shipdata-live]
+                      [--shipdata-pt | --no-shipdata-pt]
+                      [--shipdata-out-live <dir>] [--shipdata-out-pt <dir>]
                       [--upload | --no-upload]
+                      [--upload-gameparams | --no-upload-gameparams]
                       [--ssh-host <host>] [--ssh-port <port>] [--ssh-retries <n>]
                       [--ssh-user <user>]
                       [--ssh-key <private_key_file>] [--ssh-password <password>]
                       [--ssh-remote-live <remote_dir>] [--ssh-remote-pt <remote_dir>]
 ```
 
-命令行参数优先于配置文件。
+命令行参数优先于对应的配置文件。`--out` / `--client` 是兼容的根目录覆盖：`--out D:/dist` → live 为 `D:/dist/live`、pt 为 `D:/dist/public_test`。
 
 ### 配置文件
 
-默认读取仓库根目录的 `config.json`（可用 `--config` 指定其他文件）：
+正式服与测试服各自独立读取：
+
+- `config.live.json`（默认）
+- `config.pt.json`（默认）
 
 ```json
 {
-  "out": "out",
-  "live": true,
-  "pt": false,
-  "client": "",
+  "enabled": true,
+  "out": "out/live",
+  "client": ".client/live",
   "no_sync": false,
-  "output_gameparams": false,
+  "incremental": true,
+  "download_models": false,
+  "shipdata": false,
+  "shipdata_out": "shipdata/live",
   "upload": false,
+  "upload_gameparams": false,
   "ssh_host": "",
   "ssh_port": 22,
   "ssh_retries": 3,
   "ssh_user": "",
   "ssh_key": "",
   "ssh_password": "",
-  "ssh_remote_live": "",
-  "ssh_remote_pt": ""
+  "ssh_remote": ""
 }
 ```
 
+`config.pt.json` 默认 `"enabled": false`、`"out": "out/public_test"`、`"client": ".client/pt"`、`"shipdata_out": "shipdata/public_test"`，其余字段默认值相同。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `out` | `out` | 输出根目录；相对路径按仓库根目录解析，实际输出在 `<out>/live` 与 `<out>/public_test`，每次构建先清空对应子目录 |
-| `live` | `true` | 是否处理正式服（`WOWS.WW.PRODUCTION`） |
-| `pt` | `false` | 是否处理公开测试服（`WOWS.PT.PRODUCTION`），与 `live` 同时开启时两个都跑 |
-| `client` | `.client` | 客户端骨架根目录；实际使用其下 `live/`、`pt/` 子目录，留空默认 `.client` |
+| `enabled` | live `true` / pt `false` | 是否执行该服务器 |
+| `out` | `out/live` / `out/public_test` | 该服务器的输出目录（相对路径按仓库根目录解析），每次构建先清空 |
+| `client` | `.client/live` / `.client/pt` | 该服务器的客户端骨架目录（相对路径按仓库根目录解析） |
 | `no_sync` | `false` | 跳过 WGC 版本同步，直接用现有骨架 |
-| `output_gameparams` | `false` | 是否把 `GameParams.data` 放进输出目录 |
-| `upload` | `false` | SSH 上传总开关 |
+| `incremental` | `true` | 版本更新时优先使用 WGC 补丁链增量重建包，失败自动回退全量 |
+| `download_models` | `false` | 是否额外下载 `wows-exporter-3dmodel` 需要的模型包（vehicles/camouflage/basecontent 及对应 idx） |
+| `shipdata` | `false` | 构建完成后是否调用根目录 shipdata jar 输出战舰信息 |
+| `shipdata_out` | `shipdata/live` / `shipdata/public_test` | shipdata 输出目录（相对路径按仓库根目录解析） |
+| `upload` | `false` | 该服务器的 SSH 上传开关 |
+| `upload_gameparams` | `false` | SSH 上传时是否包含 `GameParams.data`（仅在上传开启时生效） |
 | `ssh_host` / `ssh_port` / `ssh_user` | 空 / `22` / 当前系统用户 | SSH 目标 |
 | `ssh_retries` | `3` | SSH 上传失败后的重试次数（最多 4 次尝试） |
 | `ssh_key` / `ssh_password` | 空 | 私钥文件路径或密码（`ssh_key` 优先） |
-| `ssh_remote_live` | 空 | live 输出上传的远程目标目录；留空表示 live 不上传（内容直接上传到该目录，不再追加 `live/`） |
-| `ssh_remote_pt` | 空 | public_test 输出上传的远程目标目录；留空表示 PT 不上传（内容直接上传到该目录，不再追加 `public_test/`） |
+| `ssh_remote` | 空 | 该服务器输出上传的远程目标目录；留空表示不上传（内容直接上传到该目录，不追加子目录） |
 
 ### SSH 上传（可选，默认关闭）
 
-构建成功后把对应服务器的输出目录内容过 SFTP 递归上传到各自的远程目录：live 上传到 `ssh_remote_live`，PT 上传到 `ssh_remote_pt`（内容直接放在指定目录下，不再追加 `live/` 或 `public_test/`；自动建目录、覆盖同名文件，不删除远程多余旧文件）：
+在对应配置里设置 `upload: true` 和 `ssh_remote`，或命令行覆盖。各服务器独立决定是否上传及目标目录：
 
 ```bash
 # 只跑 live 并上传到指定目录
@@ -187,36 +234,45 @@ python scripts/run.py --upload \
   --ssh-host example.com --ssh-user deploy --ssh-port 22 \
   --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
 
-# 也可写在 config.json 的 ssh_* 字段，之后直接 python scripts/run.py
-# 如配置里开了 upload，可临时用 --no-upload 关闭
-
-# 两个服务器同时跑，分别上传到不同目录
+# 两个服务器同时跑，分别上传到不同目录（需各自配置/命令行提供 ssh_remote）
 python scripts/run.py --pt --upload \
   --ssh-host example.com --ssh-user deploy \
   --ssh-key ~/.ssh/id_ed25519 \
   --ssh-remote-live /var/www/wows-live --ssh-remote-pt /var/www/wows-pt
 
-# 两个服务器同时跑，但只上传 live（ssh_remote_pt 留空即不上传 PT）
+# 只上传 live：pt 配置里的 ssh_remote 留空即可
 python scripts/run.py --pt --upload \
   --ssh-host example.com --ssh-user deploy \
   --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
 ```
 
-`upload` 是总开关（默认关闭）。开启后，`ssh_remote_live` / `ssh_remote_pt` 哪个为空，对应的服务器就不上传；两者都非空时分别上传到各自目录。只要至少一个启用中的服务器配置了远程目录，就必须提供 `ssh_host`（命令行或配置均可），否则启动前直接报错退出。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
+上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>.json`（默认 `out/.wows_upload_state/`）。远程目录、主机、端口或用户变化时会重新上传全部文件；无变化时不会建立 SSH 连接。`GameParams.data` 始终生成在本地输出目录，但默认不随 SSH 上传，需要时设置 `upload_gameparams: true`（或 `--upload-gameparams`）。
 
-上传失败会自动重试，默认失败后再重试 3 次（即最多 4 次尝试，间隔 5 秒），可通过 `ssh_retries` 或 `--ssh-retries` 调整。全部尝试都失败时本次运行以非零状态退出，且不会写入上传完成标记，下次运行会再次尝试上传。
+上传失败会自动重试，默认失败后再重试 3 次（间隔 5 秒），可通过 `ssh_retries` / `--ssh-retries` 调整；全部失败时本次运行以非零状态退出，且不写入上传完成标记，下次会继续重试。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
+
+### 输出战舰信息（shipdata，可选，默认关闭）
+
+在对应配置里设置 `shipdata: true` 并配置 `shipdata_out`（或命令行 `--shipdata-live` / `--shipdata-pt`）后，每次该服务器的提取流程结束会调用仓库根目录的 `wows-replay-wg-shipdata-1.0.0-SNAPSHOT.jar`（`ShipDataCli`）把 `GameParams.data` 编译成战舰信息（`manifest.json`、`ships/`、`meta/`）：
+
+```bash
+python scripts/run.py --shipdata-live --shipdata-out-live D:/shipdata/live
+python scripts/run.py --no-live --pt --shipdata-pt --shipdata-out-pt D:/shipdata/public_test
+```
+
+- 需要在系统 `PATH`、`JAVA_HOME` 或 `JAVA_BIN` 中提供 Java 25+ 运行时。
+- 当前根目录的 shipdata jar 是薄 jar，依赖 jar 放在根目录 `lib/`（`wows-replay-wg-core` 与 Jackson），运行时一起加入 classpath；如果换成自带依赖的 fat jar 也不影响。
 
 ## 输出结构
 
-`scripts/run.py` 写入配置的 `out` 根目录下（默认 `<repo>/out`），按服务器分两个子目录：
+每个服务器的配置 `out` 各自指向一个输出目录（默认 `out/live` 与 `out/public_test`）：
 
 ```
 out/
-  live/         正式服输出（仅在 live 启用时生成/更新）
-  public_test/  测试服输出（仅在 pt 启用时生成/更新）
+  live/         正式服输出
+  public_test/  测试服输出
 ```
 
-每个子目录内部结构相同（每次构建先清空对应子目录）：
+每个输出目录内部结构相同（每次构建先清空对应目录）：
 
 ```
 assets/            achievements/ ammo/ camouflages/ consumables/ flags/
@@ -230,18 +286,22 @@ spaces_map/<space>/ space.settings, minimap.png, minimap_water.png, screen.png,
 lang/              en.json.zst, zh_sg.json.zst（按语言分文件，zstd 压缩）
 scripts/
 constants/
+GameParams.data
 ```
 
-- `GameParams.data` 仅在 `output_gameparams` 为 `true`（或传 `--output-gameparams`）时输出，默认不输出。
+- `GameParams.data` 始终输出到输出目录；是否随 SSH 上传由 `upload_gameparams` 控制，默认不上传。
 - `wowsinfo.json`、`camoboost.json`、`dog_tag.json` 等中间产物留在 `scripts/` 工作目录，不进入输出目录。
-- `.wows_build.json` / `.wows_upload.json` 是位于输出目录内的构建/上传状态标记，仅用于跳过无更新时的重复执行，上传时会自动跳过 `.wows_*` 文件。
+- `.wows_build.json` / `.wows_upload.json` 是位于输出目录内的构建/上传状态标记，上传时会自动跳过 `.wows_*` 文件。
 
 ## 目录说明
 
 | 路径 | 说明 |
 |---|---|
+| `config.live.json` / `config.pt.json` | 正式服 / 测试服独立配置文件 |
 | `.client/` | 客户端骨架缓存，按服务器隔离为 `live/` 与 `pt/`，已 gitignore |
 | `out/` | 默认输出根目录，下面分 `live/` 与 `public_test/`，已 gitignore |
+| `shipdata/` | shipdata 默认输出目录，已 gitignore |
+| `lib/` | shipdata jar 运行所需的依赖 jar（根目录 jar 为薄 jar 时需要） |
 | `.cargo-target/` | Rust 编译缓存，已 gitignore |
 | `vendor/wgc_download/` | wgc-download 源码，随仓库提交 |
 | `vendor/wowsunpack/` | 编译出的 wowsunpack 二进制，已 gitignore |

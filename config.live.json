@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "out": "out/live",
+  "client": ".client/live",
+  "no_sync": false,
+  "incremental": true,
+  "download_models": false,
+  "shipdata": false,
+  "shipdata_out": "shipdata/live",
+  "upload": false,
+  "upload_gameparams": false,
+  "ssh_host": "",
+  "ssh_port": 22,
+  "ssh_retries": 3,
+  "ssh_user": "",
+  "ssh_key": "",
+  "ssh_password": "",
+  "ssh_remote": ""
+}

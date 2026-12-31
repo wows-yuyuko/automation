@@ -8,17 +8,58 @@ import sys
 import time
 import traceback
 
+from shipdata import JAR_NAME as SHIPDATA_JAR, run_shipdata
 from wgc_client import sync_client
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 LIVE_GAME = "WOWS.WW.PRODUCTION"
 PT_GAME = "WOWS.PT.PRODUCTION"
-# (config flag, game id, output subdir, client subdir)
+# (mode, game id, default config filename)
 MODE_SPECS = (
-    ('live', LIVE_GAME, 'live', 'live'),
-    ('pt', PT_GAME, 'public_test', 'pt'),
+    ('live', LIVE_GAME, 'config.live.json'),
+    ('pt', PT_GAME, 'config.pt.json'),
 )
+MODE_DEFAULTS = {
+    'live': {
+        'enabled': True,
+        'out': 'out/live',
+        'client': '.client/live',
+        'no_sync': False,
+        'incremental': True,
+        'download_models': False,
+        'shipdata': False,
+        'shipdata_out': 'shipdata/live',
+        'upload': False,
+        'upload_gameparams': False,
+        'ssh_host': '',
+        'ssh_port': 22,
+        'ssh_retries': 3,
+        'ssh_user': '',
+        'ssh_key': '',
+        'ssh_password': '',
+        'ssh_remote': '',
+    },
+    'pt': {
+        'enabled': False,
+        'out': 'out/public_test',
+        'client': '.client/pt',
+        'no_sync': False,
+        'incremental': True,
+        'download_models': False,
+        'shipdata': False,
+        'shipdata_out': 'shipdata/public_test',
+        'upload': False,
+        'upload_gameparams': False,
+        'ssh_host': '',
+        'ssh_port': 22,
+        'ssh_retries': 3,
+        'ssh_user': '',
+        'ssh_key': '',
+        'ssh_password': '',
+        'ssh_remote': '',
+    },
+}
 SPACE_FILES = ['space.settings', 'minimap.png', 'minimap_water.png', 'screen.png', 'underwater.png', 'macro.png']
 BUILD_MARKER = '.wows_build.json'
 UPLOAD_MARKER = '.wows_upload.json'
@@ -97,7 +138,7 @@ def copy_filtered(src: str, dest: str, keep: list) -> None:
                 shutil.copy2(os.path.join(root, f), d)
 
 
-def build_output(client_path: str, out_dir: str, output_gameparams: bool = False) -> None:
+def build_output(client_path: str, out_dir: str) -> None:
     log("Building data from {} into {}".format(client_path, out_dir))
 
     python_path = '"{}"'.format(sys.executable)
@@ -115,10 +156,7 @@ def build_output(client_path: str, out_dir: str, output_gameparams: bool = False
     for name in ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes', 'lang'):
         move('./' + name, os.path.join(out_dir, name))
 
-    if output_gameparams:
-        move('./content/GameParams.data', os.path.join(out_dir, 'GameParams.data'))
-    else:
-        log("Skip GameParams.data output (output_gameparams=false)")
+    move('./content/GameParams.data', os.path.join(out_dir, 'GameParams.data'))
     copy_filtered('spaces', os.path.join(out_dir, 'spaces_map'), SPACE_FILES)
     move('./scripts', os.path.join(out_dir, 'scripts'))
     move('./gui/data/constants', os.path.join(out_dir, 'constants'))
@@ -137,22 +175,20 @@ def _write_json(path, data):
         json.dump(data, f, indent=2)
 
 
-def _output_is_current(out_dir, version, output_gameparams):
+def _output_is_current(out_dir, version):
     if not os.path.isdir(out_dir):
         return False
     marker = _read_json(os.path.join(out_dir, BUILD_MARKER))
     if not marker or marker.get('version') != version:
         return False
-    if bool(marker.get('output_gameparams')) != bool(output_gameparams):
-        return False
     if not all(os.path.isdir(os.path.join(out_dir, d)) for d in REQUIRED_OUTPUT_DIRS):
         return False
-    if output_gameparams and not os.path.isfile(os.path.join(out_dir, 'GameParams.data')):
+    if not os.path.isfile(os.path.join(out_dir, 'GameParams.data')):
         return False
     return True
 
 
-def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remote):
+def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remote, upload_gameparams=False):
     marker = _read_json(os.path.join(out_dir, UPLOAD_MARKER))
     if not marker:
         return False
@@ -162,26 +198,8 @@ def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remot
         and int(marker.get('port', 0)) == ssh_port
         and marker.get('user') == ssh_user
         and marker.get('remote') == ssh_remote
+        and bool(marker.get('upload_gameparams')) == bool(upload_gameparams)
     )
-
-
-DEFAULT_CONFIG = {
-    'out': 'out',
-    'live': True,
-    'pt': False,
-    'client': '',
-    'no_sync': False,
-    'output_gameparams': False,
-    'upload': False,
-    'ssh_host': '',
-    'ssh_port': 22,
-    'ssh_retries': 3,
-    'ssh_user': '',
-    'ssh_key': '',
-    'ssh_password': '',
-    'ssh_remote_live': '',
-    'ssh_remote_pt': '',
-}
 
 
 def load_config(path):
@@ -197,6 +215,15 @@ def load_config(path):
     return data
 
 
+def load_mode_config(path, mode):
+    data = load_config(path)
+    cfg = dict(MODE_DEFAULTS[mode])
+    for k, v in data.items():
+        if v is not None:
+            cfg[k] = v
+    return cfg
+
+
 def _pick(cli_value, cfg, key, default):
     """CLI argument wins over config.json, which wins over the built-in default."""
     if cli_value is not None:
@@ -205,34 +232,64 @@ def _pick(cli_value, cfg, key, default):
     return default if value is None else value
 
 
+def _resolve_config_path(value, cli_value=None):
+    if not value:
+        return ''
+    if os.path.isabs(value):
+        return value
+    if cli_value is not None:
+        return os.path.abspath(value)
+    return os.path.abspath(os.path.join(ROOT, value))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Unpack WoWs client (skeleton) and build data output")
-    parser.add_argument('--config', default=os.path.join(ROOT, 'config.json'),
-                        help='JSON config file (default: <repo>/config.json)')
+    parser.add_argument('--config-live', default=None,
+                        help='live config JSON (default: <repo>/config.live.json)')
+    parser.add_argument('--config-pt', default=None,
+                        help='public test config JSON (default: <repo>/config.pt.json)')
     parser.add_argument('--out', default=None,
-                        help='output root directory; live goes to <out>/live, PT to <out>/public_test '
-                             '(default: config out or <repo>/out)')
+                        help='override output root for all servers: live -> <out>/live, pt -> <out>/public_test')
     parser.add_argument('--live', dest='live', action='store_true', default=None,
-                        help='run live server data (enabled by default)')
+                        help='run live server data')
     parser.add_argument('--no-live', dest='live', action='store_false', default=None,
                         help='disable live server data')
     parser.add_argument('--pt', dest='pt', action='store_true', default=None,
-                        help='run public test server data (disabled by default)')
+                        help='run public test server data')
     parser.add_argument('--no-pt', dest='pt', action='store_false', default=None,
                         help='disable public test server data')
     parser.add_argument('--client', default=None,
-                        help='client skeleton root directory; live/pt are isolated under <client>/{live,pt} '
-                             '(default: <repo>/.client)')
+                        help='override client skeleton root for all servers: <client>/{live,pt}')
     parser.add_argument('--no-sync', action='store_true', default=None,
                         help='skip WGC manifest sync and use client dir as-is')
-    parser.add_argument('--output-gameparams', dest='output_gameparams', action='store_true', default=None,
-                        help='publish GameParams.data into output dir (disabled by default)')
-    parser.add_argument('--no-output-gameparams', dest='output_gameparams', action='store_false', default=None,
-                        help='do not publish GameParams.data even if enabled in config')
+    parser.add_argument('--no-incremental', dest='incremental', action='store_false', default=None,
+                        help='download full entries instead of WGC patch-chain deltas')
+    parser.add_argument('--download-models-live', dest='download_models_live', action='store_true', default=None,
+                        help='download model packages needed by wows-exporter-3dmodel for live')
+    parser.add_argument('--no-download-models-live', dest='download_models_live', action='store_false', default=None,
+                        help='do not download model packages for live')
+    parser.add_argument('--download-models-pt', dest='download_models_pt', action='store_true', default=None,
+                        help='download model packages needed by wows-exporter-3dmodel for public test')
+    parser.add_argument('--no-download-models-pt', dest='download_models_pt', action='store_false', default=None,
+                        help='do not download model packages for public test')
+    parser.add_argument('--shipdata-live', dest='shipdata_live', action='store_true', default=None,
+                        help='run shipdata compiler for live after build')
+    parser.add_argument('--no-shipdata-live', dest='shipdata_live', action='store_false', default=None,
+                        help='disable shipdata compiler for live')
+    parser.add_argument('--shipdata-pt', dest='shipdata_pt', action='store_true', default=None,
+                        help='run shipdata compiler for public test after build')
+    parser.add_argument('--no-shipdata-pt', dest='shipdata_pt', action='store_false', default=None,
+                        help='disable shipdata compiler for public test')
+    parser.add_argument('--shipdata-out-live', default=None, help='shipdata output directory for live')
+    parser.add_argument('--shipdata-out-pt', default=None, help='shipdata output directory for public test')
     parser.add_argument('--upload', dest='upload', action='store_true', default=None,
-                        help='enable SSH upload after build (disabled by default)')
+                        help='enable SSH upload after build')
     parser.add_argument('--no-upload', dest='upload', action='store_false', default=None,
-                        help='disable upload even if enabled in config')
+                        help='disable upload')
+    parser.add_argument('--upload-gameparams', dest='upload_gameparams', action='store_true', default=None,
+                        help='include GameParams.data in SSH upload')
+    parser.add_argument('--no-upload-gameparams', dest='upload_gameparams', action='store_false', default=None,
+                        help='exclude GameParams.data from SSH upload')
     parser.add_argument('--ssh-host', help='SSH host')
     parser.add_argument('--ssh-port', type=int, default=None, help='SSH port (default: 22)')
     parser.add_argument('--ssh-retries', type=int, default=None,
@@ -244,94 +301,154 @@ if __name__ == '__main__':
     parser.add_argument('--ssh-remote-pt', help='remote target directory for public test output')
     args = parser.parse_args()
 
-    cfg = load_config(os.path.abspath(args.config))
+    out_override = os.path.abspath(args.out) if args.out is not None else None
+    client_override = os.path.abspath(args.client) if args.client is not None else None
+    modes = {}
+    for mode_key, game_id, default_cfg in MODE_SPECS:
+        cfg_arg = args.config_live if mode_key == 'live' else args.config_pt
+        cfg_path = os.path.abspath(cfg_arg) if cfg_arg else os.path.join(ROOT, default_cfg)
+        cfg = load_mode_config(cfg_path, mode_key)
+        mode_cli = args.live if mode_key == 'live' else args.pt
+        enabled = bool(_pick(mode_cli, cfg, 'enabled', MODE_DEFAULTS[mode_key]['enabled']))
 
-    out_value = _pick(args.out, cfg, 'out', DEFAULT_CONFIG['out'])
-    if os.path.isabs(out_value):
-        out_base = out_value
-    elif args.out is not None:
-        out_base = os.path.abspath(out_value)
-    else:
-        out_base = os.path.abspath(os.path.join(ROOT, out_value))
+        if out_override is not None:
+            out_dir = os.path.join(out_override, 'live' if mode_key == 'live' else 'public_test')
+        else:
+            out_raw = str(cfg.get('out') or MODE_DEFAULTS[mode_key]['out'])
+            out_dir = out_raw if os.path.isabs(out_raw) else os.path.abspath(os.path.join(ROOT, out_raw))
 
-    live = bool(_pick(args.live, cfg, 'live', DEFAULT_CONFIG['live']))
-    pt = bool(_pick(args.pt, cfg, 'pt', DEFAULT_CONFIG['pt']))
-    if not live and not pt:
+        if client_override is not None:
+            client_dir = os.path.join(client_override, mode_key)
+        else:
+            client_raw = str(cfg.get('client') or MODE_DEFAULTS[mode_key]['client'])
+            client_dir = client_raw if os.path.isabs(client_raw) else os.path.abspath(os.path.join(ROOT, client_raw))
+
+        no_sync = bool(_pick(args.no_sync, cfg, 'no_sync', MODE_DEFAULTS[mode_key]['no_sync']))
+        incremental = bool(_pick(args.incremental, cfg, 'incremental', MODE_DEFAULTS[mode_key]['incremental']))
+        dm_cli = args.download_models_live if mode_key == 'live' else args.download_models_pt
+        download_models = bool(_pick(dm_cli, cfg, 'download_models', MODE_DEFAULTS[mode_key]['download_models']))
+        sd_cli = args.shipdata_live if mode_key == 'live' else args.shipdata_pt
+        shipdata = bool(_pick(sd_cli, cfg, 'shipdata', MODE_DEFAULTS[mode_key]['shipdata']))
+        sdo_cli = args.shipdata_out_live if mode_key == 'live' else args.shipdata_out_pt
+        sdo_raw = str(_pick(sdo_cli, cfg, 'shipdata_out', MODE_DEFAULTS[mode_key]['shipdata_out']))
+        shipdata_out = _resolve_config_path(sdo_raw, sdo_cli)
+
+        upload_cli = args.upload
+        upload = bool(upload_cli) if upload_cli is not None else bool(cfg.get('upload', False))
+        ug_cli = args.upload_gameparams
+        upload_gameparams = bool(ug_cli) if ug_cli is not None else bool(cfg.get('upload_gameparams', False))
+        ssh_host = str(args.ssh_host) if args.ssh_host is not None else str(cfg.get('ssh_host', ''))
+        ssh_port = int(args.ssh_port) if args.ssh_port is not None else int(cfg.get('ssh_port', 22))
+        ssh_retries = int(args.ssh_retries) if args.ssh_retries is not None else int(cfg.get('ssh_retries', 3))
+        ssh_user_raw = str(args.ssh_user) if args.ssh_user is not None else str(cfg.get('ssh_user', ''))
+        ssh_user = ssh_user_raw or getpass.getuser()
+        ssh_key = str(args.ssh_key) if args.ssh_key is not None else str(cfg.get('ssh_key', ''))
+        ssh_password = str(args.ssh_password) if args.ssh_password is not None else str(cfg.get('ssh_password', ''))
+        remote_cli = args.ssh_remote_live if mode_key == 'live' else args.ssh_remote_pt
+        ssh_remote = str(remote_cli) if remote_cli is not None else str(cfg.get('ssh_remote', ''))
+
+        modes[mode_key] = {
+            'enabled': enabled,
+            'out': out_dir,
+            'client': client_dir,
+            'no_sync': no_sync,
+            'incremental': incremental,
+            'download_models': download_models,
+            'shipdata': shipdata,
+            'shipdata_out': shipdata_out,
+            'upload': upload,
+            'upload_gameparams': upload_gameparams,
+            'ssh_host': ssh_host,
+            'ssh_port': ssh_port,
+            'ssh_retries': ssh_retries,
+            'ssh_user': ssh_user,
+            'ssh_key': ssh_key,
+            'ssh_password': ssh_password,
+            'ssh_remote': ssh_remote,
+        }
+
+    enabled_modes = [k for k in ('live', 'pt') if modes[k]['enabled']]
+    if not enabled_modes:
         parser.error('at least one of live/pt must be enabled')
-    no_sync = bool(_pick(args.no_sync, cfg, 'no_sync', DEFAULT_CONFIG['no_sync']))
-    output_gameparams = bool(_pick(args.output_gameparams, cfg, 'output_gameparams', DEFAULT_CONFIG['output_gameparams']))
-    client_value = _pick(args.client, cfg, 'client', DEFAULT_CONFIG['client'])
-    if client_value:
-        client_root = os.path.abspath(client_value) if args.client is not None else os.path.abspath(os.path.join(ROOT, client_value))
-    else:
-        client_root = os.path.join(ROOT, '.client')
-
-    upload = bool(_pick(args.upload, cfg, 'upload', DEFAULT_CONFIG['upload']))
-    ssh_host = str(_pick(args.ssh_host, cfg, 'ssh_host', DEFAULT_CONFIG['ssh_host']))
-    ssh_port = int(_pick(args.ssh_port, cfg, 'ssh_port', DEFAULT_CONFIG['ssh_port']))
-    ssh_retries = int(_pick(args.ssh_retries, cfg, 'ssh_retries', DEFAULT_CONFIG['ssh_retries']))
-    ssh_user = str(_pick(args.ssh_user, cfg, 'ssh_user', DEFAULT_CONFIG['ssh_user'])) or getpass.getuser()
-    ssh_key = str(_pick(args.ssh_key, cfg, 'ssh_key', DEFAULT_CONFIG['ssh_key']))
-    ssh_password = str(_pick(args.ssh_password, cfg, 'ssh_password', DEFAULT_CONFIG['ssh_password']))
-    ssh_remote_live = str(_pick(args.ssh_remote_live, cfg, 'ssh_remote_live', DEFAULT_CONFIG['ssh_remote_live']))
-    ssh_remote_pt = str(_pick(args.ssh_remote_pt, cfg, 'ssh_remote_pt', DEFAULT_CONFIG['ssh_remote_pt']))
-
-    will_upload = upload and ((live and ssh_remote_live) or (pt and ssh_remote_pt))
-    if will_upload and not ssh_host:
-        parser.error('--upload requires --ssh-host (CLI or config.json)')
+    for k in enabled_modes:
+        m = modes[k]
+        if m['shipdata'] and not m['shipdata_out']:
+            parser.error('{} shipdata requires shipdata_out (config or CLI)'.format(k))
+        if m['upload'] and m['ssh_remote'] and not m['ssh_host']:
+            parser.error('{} upload requires ssh_host (config or CLI)'.format(k))
+    if any(modes[k]['shipdata'] for k in enabled_modes) and not os.path.isfile(os.path.join(ROOT, SHIPDATA_JAR)):
+        parser.error('shipdata enabled but jar not found: {}'.format(SHIPDATA_JAR))
 
     os.chdir(SCRIPTS)
 
     try:
-        for mode_key, game_id, out_subdir, client_subdir in MODE_SPECS:
-            if not (live if mode_key == 'live' else pt):
+        for mode_key, game_id, _default_cfg in MODE_SPECS:
+            m = modes[mode_key]
+            if not m['enabled']:
                 continue
-            client_dir = os.path.join(client_root, client_subdir)
-            out_dir = os.path.join(out_base, out_subdir)
+            client_dir = m['client']
+            out_dir = m['out']
+            upload_state_file = os.path.join(os.path.dirname(out_dir), '.wows_upload_state', mode_key + '.json')
             log("=== {} ({}) ===".format(mode_key, game_id))
 
             version = None
             need_build = True
-            if not no_sync:
-                info = sync_client(game_id, client_dir)
+            if not m['no_sync']:
+                info = sync_client(game_id, client_dir, download_models=m['download_models'],
+                                   incremental=m['incremental'])
                 version = info.get('version')
-                if info.get('up_to_date') and _output_is_current(out_dir, version, output_gameparams):
+                if info.get('up_to_date') and _output_is_current(out_dir, version):
                     need_build = False
                 elif info.get('up_to_date'):
                     log("Output {} is missing or outdated for {}".format(out_dir, version))
 
             if need_build:
-                build_output(client_dir, out_dir, output_gameparams)
+                build_output(client_dir, out_dir)
                 _write_json(os.path.join(out_dir, BUILD_MARKER), {
                     'version': version,
-                    'output_gameparams': bool(output_gameparams),
                     'built_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                 })
             else:
                 log("No update ({}), skipping build".format(version))
             log("Done: {}".format(out_dir))
 
-            remote_dir = ssh_remote_live if mode_key == 'live' else ssh_remote_pt
-            if upload and not remote_dir:
-                log("ssh_remote_{} is empty, skipping upload".format(mode_key))
-            if upload and remote_dir:
-                need_upload = need_build or version is None or not _upload_is_current(
-                    out_dir, version, ssh_host, ssh_port, ssh_user, remote_dir)
-                if need_upload:
-                    from upload import upload_dir
-                    log("Uploading {} to {}@{}:{}".format(out_dir, ssh_user, ssh_host, remote_dir))
-                    upload_dir(out_dir, ssh_host, remote_dir, user=ssh_user, port=ssh_port,
-                               key_file=ssh_key, password=ssh_password, retries=ssh_retries, log=log)
-                    _write_json(os.path.join(out_dir, UPLOAD_MARKER), {
-                        'version': version,
-                        'host': ssh_host,
-                        'port': ssh_port,
-                        'user': ssh_user,
-                        'remote': remote_dir,
-                        'uploaded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-                    })
+            if m['shipdata']:
+                sd_out = m['shipdata_out']
+                sd_in = os.path.join(out_dir, 'GameParams.data')
+                if not os.path.isfile(sd_in):
+                    sd_in = os.path.join(SCRIPTS, 'content', 'GameParams.data')
+                if not os.path.isfile(sd_in):
+                    raise FileNotFoundError("GameParams.data not found for shipdata")
+                log("Generating shipdata for {} into {}".format(mode_key, sd_out))
+                run_shipdata(sd_in, sd_out, version=version, log=log)
+                log("Shipdata done: {}".format(sd_out))
+
+            if m['upload']:
+                remote_dir = m['ssh_remote']
+                if not remote_dir:
+                    log("ssh_remote is empty, skipping upload for {}".format(mode_key))
                 else:
-                    log("Upload already up to date for {}, skipping upload".format(version))
+                    need_upload = need_build or version is None or not _upload_is_current(
+                        out_dir, version, m['ssh_host'], m['ssh_port'], m['ssh_user'], remote_dir,
+                        m['upload_gameparams'])
+                    if need_upload:
+                        from upload import upload_dir
+                        log("Uploading {} to {}@{}:{}".format(out_dir, m['ssh_user'], m['ssh_host'], remote_dir))
+                        upload_dir(out_dir, m['ssh_host'], remote_dir, user=m['ssh_user'], port=m['ssh_port'],
+                                   key_file=m['ssh_key'], password=m['ssh_password'], retries=m['ssh_retries'],
+                                   skip_names=() if m['upload_gameparams'] else ('GameParams.data',),
+                                   state_file=upload_state_file, log=log)
+                        _write_json(os.path.join(out_dir, UPLOAD_MARKER), {
+                            'version': version,
+                            'host': m['ssh_host'],
+                            'port': m['ssh_port'],
+                            'user': m['ssh_user'],
+                            'remote': remote_dir,
+                            'upload_gameparams': bool(m['upload_gameparams']),
+                            'uploaded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                        })
+                    else:
+                        log("Upload already up to date for {}, skipping upload".format(version))
     except Exception as e:
         traceback.print_exc()
         log(e)

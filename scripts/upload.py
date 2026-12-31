@@ -1,5 +1,7 @@
-"""Upload a local directory to a remote host over SSH/SFTP."""
+"""Upload a local directory to a remote host over SSH/SFTP with hash-based incremental upload."""
 
+import hashlib
+import json
 import os
 import posixpath
 import time
@@ -20,7 +22,65 @@ def _ensure_dir(sftp, remote_dir):
             sftp.mkdir(path)
 
 
-def _upload_once(local_dir, host, remote_dir, user, port, key_file, password, log):
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _collect_files(local_dir, skip_names):
+    files = []
+    for root, dirs, names in os.walk(local_dir):
+        dirs.sort()
+        for name in sorted(names):
+            if name.startswith(".wows_") or name in skip_names:
+                continue
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, local_dir).replace(os.sep, "/")
+            files.append((rel, full, _sha256(full)))
+    return files
+
+
+def _target_meta(host, port, remote_dir, user):
+    return {
+        "host": host,
+        "port": int(port),
+        "user": user or "",
+        "remote": posixpath.normpath(remote_dir),
+    }
+
+
+def _load_state(state_file, target):
+    if not state_file or not os.path.isfile(state_file):
+        return None
+    try:
+        with open(state_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if data.get("target") != target or not isinstance(data.get("files"), dict):
+        return None
+    return data["files"]
+
+
+def _save_state(state_file, target, files):
+    os.makedirs(os.path.dirname(os.path.abspath(state_file)), exist_ok=True)
+    payload = {
+        "target": target,
+        "files": {rel: sha for rel, _, sha in files},
+    }
+    tmp = state_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp, state_file)
+
+
+def _upload_files(files, host, remote_dir, user, port, key_file, password, log):
     import paramiko
 
     client = paramiko.SSHClient()
@@ -40,18 +100,15 @@ def _upload_once(local_dir, host, remote_dir, user, port, key_file, password, lo
     try:
         sftp = client.open_sftp()
         _ensure_dir(sftp, remote_dir)
+        dirs = sorted({posixpath.dirname(posixpath.join(remote_dir, rel)) for rel, _, _ in files})
+        for d in dirs:
+            _ensure_dir(sftp, d)
         count = 0
-        for root, dirs, files in os.walk(local_dir):
-            rel = os.path.relpath(root, local_dir)
-            remote_root = remote_dir if rel == "." else posixpath.join(remote_dir, rel.replace(os.sep, "/"))
-            _ensure_dir(sftp, remote_root)
-            for name in sorted(files):
-                if name.startswith(".wows_"):
-                    continue
-                sftp.put(os.path.join(root, name), posixpath.join(remote_root, name))
-                count += 1
-                if count % 1000 == 0:
-                    log("  uploaded {} files...".format(count))
+        for rel, full, _ in files:
+            sftp.put(full, posixpath.join(remote_dir, rel))
+            count += 1
+            if count % 1000 == 0:
+                log("  uploaded {} files...".format(count))
         sftp.close()
         log("Uploaded {} files to {}@{}:{}".format(count, user or "", host, remote_dir))
         return count
@@ -60,16 +117,36 @@ def _upload_once(local_dir, host, remote_dir, user, port, key_file, password, lo
 
 
 def upload_dir(local_dir, host, remote_dir, user=None, port=22, key_file=None, password=None,
-               retries=DEFAULT_RETRIES, retry_delay=RETRY_DELAY, log=print):
+               retries=DEFAULT_RETRIES, retry_delay=RETRY_DELAY, skip_names=(), state_file=None, log=print):
     """Recursively upload local_dir contents into remote_dir (overwrites existing files).
 
     retries: extra attempts after the first failure (default 3, so up to 4 attempts).
+    skip_names: file names (top-level or in subdirs) to exclude from upload.
+    state_file: JSON hash cache; when given, only new/changed files are uploaded.
     """
+    skip_names = frozenset(skip_names or ())
+    target = _target_meta(host, port, remote_dir, user)
+    files = _collect_files(local_dir, skip_names)
+    previous = _load_state(state_file, target) if state_file else None
+    if previous is not None:
+        to_upload = [f for f in files if previous.get(f[0]) != f[2]]
+    else:
+        to_upload = files
+
+    if not to_upload:
+        log("No changed files to upload ({} files tracked)".format(len(files)))
+        if state_file:
+            _save_state(state_file, target, files)
+        return 0
+
     attempts = max(0, int(retries)) + 1
     last_error = None
     for attempt in range(1, attempts + 1):
         try:
-            return _upload_once(local_dir, host, remote_dir, user, port, key_file, password, log)
+            count = _upload_files(to_upload, host, remote_dir, user, port, key_file, password, log)
+            if state_file:
+                _save_state(state_file, target, files)
+            return count
         except Exception as e:
             last_error = e
             if attempt >= attempts:

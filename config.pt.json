@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "out": "out/public_test",
+  "client": ".client/pt",
+  "no_sync": false,
+  "incremental": true,
+  "download_models": false,
+  "shipdata": false,
+  "shipdata_out": "shipdata/public_test",
+  "upload": false,
+  "upload_gameparams": false,
+  "ssh_host": "",
+  "ssh_port": 22,
+  "ssh_retries": 3,
+  "ssh_user": "",
+  "ssh_key": "",
+  "ssh_password": "",
+  "ssh_remote": ""
+}
