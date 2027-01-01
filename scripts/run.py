@@ -3,6 +3,7 @@ import getpass
 import hashlib
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,7 @@ MODE_DEFAULTS = {
         'shipdata': True,
         'upload': False,
         'upload_gameparams': False,
+        'upload_web_only_shipdata': False,
         'ssh_host': '',
         'ssh_port': 22,
         'ssh_retries': 3,
@@ -56,6 +58,7 @@ MODE_DEFAULTS = {
         'shipdata': True,
         'upload': False,
         'upload_gameparams': False,
+        'upload_web_only_shipdata': False,
         'ssh_host': '',
         'ssh_port': 22,
         'ssh_retries': 3,
@@ -359,6 +362,15 @@ if __name__ == '__main__':
                         help='include GameParams.data in SSH upload')
     parser.add_argument('--no-upload-gameparams', dest='upload_gameparams', action='store_false', default=None,
                         help='exclude GameParams.data from SSH upload')
+    for mode_key in ('live', 'pt'):
+        parser.add_argument('--upload-web-only-shipdata-' + mode_key,
+                            dest='upload_web_only_shipdata_' + mode_key,
+                            action='store_true', default=None,
+                            help='upload only web/wows-info (shipdata) for ' + mode_key)
+        parser.add_argument('--no-upload-web-only-shipdata-' + mode_key,
+                            dest='upload_web_only_shipdata_' + mode_key,
+                            action='store_false', default=None,
+                            help='upload full web directory for ' + mode_key)
     parser.add_argument('--ssh-host', help='SSH host')
     parser.add_argument('--ssh-port', type=int, default=None, help='SSH port (default: 22)')
     parser.add_argument('--ssh-retries', type=int, default=None,
@@ -407,6 +419,8 @@ if __name__ == '__main__':
         upload = bool(upload_cli) if upload_cli is not None else bool(cfg.get('upload', False))
         ug_cli = args.upload_gameparams
         upload_gameparams = bool(ug_cli) if ug_cli is not None else bool(cfg.get('upload_gameparams', False))
+        uws_cli = args.upload_web_only_shipdata_live if mode_key == 'live' else args.upload_web_only_shipdata_pt
+        upload_web_only_shipdata = bool(_pick(uws_cli, cfg, 'upload_web_only_shipdata', False))
         ssh_host = str(args.ssh_host) if args.ssh_host is not None else str(cfg.get('ssh_host', ''))
         ssh_port = int(args.ssh_port) if args.ssh_port is not None else int(cfg.get('ssh_port', 22))
         ssh_retries = int(args.ssh_retries) if args.ssh_retries is not None else int(cfg.get('ssh_retries', 3))
@@ -430,6 +444,7 @@ if __name__ == '__main__':
             'shipdata': shipdata,
             'upload': upload,
             'upload_gameparams': upload_gameparams,
+            'upload_web_only_shipdata': upload_web_only_shipdata,
             'ssh_host': ssh_host,
             'ssh_port': ssh_port,
             'ssh_retries': ssh_retries,
@@ -519,10 +534,13 @@ if __name__ == '__main__':
                         from upload import upload_dir, upload_file
                         out_parent = os.path.dirname(out_dir)
                         state_dir = os.path.dirname(upload_state_file)
+                        web_src = os.path.join(out_dir, 'web', 'wows-info') if m['upload_web_only_shipdata'] \
+                            else os.path.join(out_dir, 'web')
                         parts = {
                             'replay': (os.path.join(out_dir, 'replay', str(version)), 'dir',
                                        () if m['upload_gameparams'] else ('GameParams.data',)),
-                            'web': (os.path.join(out_dir, 'web'), 'dir', ()),
+                            # version marker is uploaded after web content and ship-changes.json
+                            'web': (web_src, 'dir', (BUILD_MARKER,)),
                             '3dmodel': (os.path.join(out_dir, MODEL_DIR), 'dir', ()),
                             'ship_changes': (os.path.join(out_parent, 'ship-changes.json'), 'file', ()),
                         }
@@ -535,17 +553,31 @@ if __name__ == '__main__':
                                 log("upload {}: missing {}, skipping".format(part, local_path))
                                 continue
                             part_state = os.path.join(state_dir, '{}-{}.json'.format(mode_key, part))
+                            remote_target = remote
+                            if part == 'replay':
+                                # keep the version directory under the configured replay root
+                                remote_target = posixpath.join(remote.rstrip('/'), str(version))
                             log("Uploading {} {} to {}@{}:{}".format(
-                                part, local_path, m['ssh_user'], m['ssh_host'], remote))
+                                part, local_path, m['ssh_user'], m['ssh_host'], remote_target))
                             if kind == 'file':
                                 upload_file(local_path, m['ssh_host'], remote, user=m['ssh_user'],
                                             port=m['ssh_port'], key_file=m['ssh_key'], password=m['ssh_password'],
                                             retries=m['ssh_retries'], state_file=part_state, log=log)
                             else:
-                                upload_dir(local_path, m['ssh_host'], remote, user=m['ssh_user'],
+                                upload_dir(local_path, m['ssh_host'], remote_target, user=m['ssh_user'],
                                            port=m['ssh_port'], key_file=m['ssh_key'], password=m['ssh_password'],
                                            retries=m['ssh_retries'], skip_names=skip,
                                            state_file=part_state, log=log)
+                        web_remote = remotes.get('web')
+                        if web_remote and not m['upload_web_only_shipdata']:
+                            marker_path = os.path.join(out_dir, 'web', BUILD_MARKER)
+                            if os.path.isfile(marker_path):
+                                marker_state = os.path.join(state_dir, '{}-web-marker.json'.format(mode_key))
+                                log("Uploading web marker {} to {}@{}:{}".format(
+                                    marker_path, m['ssh_user'], m['ssh_host'], web_remote))
+                                upload_file(marker_path, m['ssh_host'], web_remote, user=m['ssh_user'],
+                                            port=m['ssh_port'], key_file=m['ssh_key'], password=m['ssh_password'],
+                                            retries=m['ssh_retries'], state_file=marker_state, log=log)
                         _write_json(os.path.join(out_dir, UPLOAD_MARKER), {
                             'version': version,
                             'host': m['ssh_host'],

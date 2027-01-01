@@ -222,20 +222,21 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
 | `shipdata` | `true` | 构建完成后是否调用根目录 shipdata jar 输出战舰信息（固定输出到 `web/wows-info/`） |
 | `upload` | `false` | 该服务器的 SSH 上传开关 |
 | `upload_gameparams` | `false` | SSH 上传时是否包含 `GameParams.data`（仅在上传开启时生效） |
+| `upload_web_only_shipdata` | `false` | 为 `true` 时 web 模块只上传 `web/wows-info/`（shipdata）内容，不传其余静态资源 |
 | `ssh_host` / `ssh_port` / `ssh_user` | 空 / `22` / 当前系统用户 | SSH 目标 |
 | `ssh_retries` | `3` | SSH 上传失败后的重试次数（最多 4 次尝试） |
 | `ssh_key` / `ssh_password` | 空 | 私钥文件路径或密码（`ssh_key` 优先） |
-| `ssh_remote_replay` | 空 | `replay/<版本>/` 版本文件夹内容的上传目标目录；留空不传 |
+| `ssh_remote_replay` | 空 | replay 上传根目录；实际上传到 `<ssh_remote_replay>/<版本>/`（保留版本号目录）；留空不传 |
 | `ssh_remote_web` | 空 | `web/` 内容的上传目标目录；留空不传 |
 | `ssh_remote_3dmodel` | 空 | `3dmodel/` 内容的上传目标目录；留空不传 |
-| `ssh_remote_ship_changes` | 空 | `out/ship-changes.json` 的上传路径：目录（保留文件名）或以 `.json` 结尾的完整文件路径；留空不传 |
+| `ssh_remote_ship_changes` | 空 | `out/ship-changes.json` 的上传路径：一般填 web 根目录（目录则保留文件名），也可填以 `.json` 结尾的完整文件路径；留空不传 |
 
 ### SSH 上传（可选，默认关闭）
 
 在对应配置里设置 `upload: true`，并按需填写四个模块各自的上传路径（`ssh_remote_replay` / `ssh_remote_web` / `ssh_remote_3dmodel` / `ssh_remote_ship_changes`），或命令行覆盖。每个模块独立判断、留空则不传：
 
-- `ssh_remote_replay`：上传当前版本 `replay/<version>/` 文件夹的内容（含 `constants.json`、`scripts/`、`spaces/`、`wowsinfo.json` 等；`GameParams.data` 是否上传由 `upload_gameparams` 控制）
-- `ssh_remote_web`：上传 `web/` 内容（静态资源、`wows-info/` 等）
+- `ssh_remote_replay`：把当前版本 `replay/<version>/` 上传到 `<ssh_remote_replay>/<version>/`（保留版本号目录，内容含 `constants.json`、`scripts/`、`spaces/`、`wowsinfo.json` 等；`GameParams.data` 是否上传由 `upload_gameparams` 控制）
+- `ssh_remote_web`：上传 `web/` 内容（静态资源、`wows-info/` 等）；若该服务器设置 `upload_web_only_shipdata: true`，则只上传 `web/wows-info/` 内容（如 PT 只传 shipdata）
 - `ssh_remote_3dmodel`：上传 `3dmodel/` 内容
 - `ssh_remote_ship_changes`：上传 `out/ship-changes.json`；填目录（如 `/data/wows`）则放到该目录下并保留文件名，填以 `.json` 结尾的路径（如 `/data/wows/ship-changes.json`）则作为完整目标文件路径
 
@@ -244,7 +245,7 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
 python scripts/run.py --upload \
   --ssh-host example.com --ssh-user deploy --ssh-port 22 \
   --ssh-key ~/.ssh/id_ed25519 \
-  --ssh-remote-replay-live /data/wows/live/replay/15.11.0.0.13699633 \
+  --ssh-remote-replay-live /data/wows/live/replay \
   --ssh-remote-web-live /var/www/wows-live \
   --ssh-remote-3dmodel-live /data/wows/live/3dmodel \
   --ssh-remote-ship-changes-live /data/wows/live/ship-changes.json
@@ -255,7 +256,7 @@ python scripts/run.py --pt --upload \
   --ssh-remote-web-pt /var/www/wows-pt
 ```
 
-上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
+上传顺序：先 web 静态资源（不含 `.wows_build.json`）、再 `ship-changes.json`，最后上传 `web/.wows_build.json`（版本号文件）；`ship-changes.json` 与 `.wows_build.json` 固定最后上传。上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
 
 上传失败会自动重试，默认失败后再重试 3 次（间隔 5 秒），可通过 `ssh_retries` / `--ssh-retries` 调整；全部失败时本次运行以非零状态退出，且不写入上传完成标记，下次会继续重试。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 
