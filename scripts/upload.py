@@ -83,7 +83,7 @@ def _save_state(state_file, target, files):
     os.replace(tmp, state_file)
 
 
-def _upload_files(files, host, remote_dir, user, port, key_file, password, log):
+def _connect(host, port, user, key_file, password):
     import paramiko
 
     client = paramiko.SSHClient()
@@ -97,9 +97,13 @@ def _upload_files(files, host, remote_dir, user, port, key_file, password, log):
         kwargs["password"] = password
         kwargs["allow_agent"] = False
         kwargs["look_for_keys"] = False
-
-    remote_dir = posixpath.normpath(remote_dir)
     client.connect(**kwargs)
+    return client
+
+
+def _upload_files(files, host, remote_dir, user, port, key_file, password, log):
+    client = _connect(host, port, user, key_file, password)
+    remote_dir = posixpath.normpath(remote_dir)
     try:
         sftp = client.open_sftp()
         _ensure_dir(sftp, remote_dir)
@@ -150,6 +154,61 @@ def upload_dir(local_dir, host, remote_dir, user=None, port=22, key_file=None, p
             if state_file:
                 _save_state(state_file, target, files)
             return count
+        except Exception as e:
+            last_error = e
+            if attempt >= attempts:
+                break
+            log("Upload failed (attempt {}/{}): {}; retrying in {}s".format(attempt, attempts, e, retry_delay))
+            if retry_delay and retry_delay > 0:
+                time.sleep(retry_delay)
+    raise last_error
+
+
+def _resolve_file_target(remote_path, local_file):
+    norm = posixpath.normpath(remote_path)
+    if norm.endswith(".json"):
+        return posixpath.dirname(norm), posixpath.basename(norm)
+    return norm, os.path.basename(local_file)
+
+
+def _upload_single(local_file, host, remote_dir, remote_name, user, port, key_file, password):
+    client = _connect(host, port, user, key_file, password)
+    try:
+        sftp = client.open_sftp()
+        _ensure_dir(sftp, remote_dir)
+        sftp.put(local_file, posixpath.join(remote_dir, remote_name))
+        sftp.close()
+    finally:
+        client.close()
+
+
+def upload_file(local_file, host, remote_path, user=None, port=22, key_file=None, password=None,
+                retries=DEFAULT_RETRIES, retry_delay=RETRY_DELAY, state_file=None, log=print):
+    """Upload one file to remote_path.
+
+    remote_path ending with .json is the destination file path; otherwise it is treated as
+    a directory and the local file name is kept. Hash-cached via state_file.
+    """
+    local_file = os.path.abspath(local_file)
+    name = os.path.basename(local_file)
+    remote_dir, remote_name = _resolve_file_target(remote_path, local_file)
+    remote_full = posixpath.join(remote_dir, remote_name)
+    target = _target_meta(host, port, remote_full, user)
+    files = [(name, local_file, _sha256(local_file))]
+    previous = _load_state(state_file, target) if state_file else None
+    if previous is not None and previous.get(name) == files[0][2]:
+        log("No changes to upload for {}".format(remote_full))
+        return 0
+
+    attempts = max(0, int(retries)) + 1
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            _upload_single(local_file, host, remote_dir, remote_name, user, port, key_file, password)
+            if state_file:
+                _save_state(state_file, target, files)
+            log("Uploaded {} to {}@{}:{}".format(name, user or "", host, remote_full))
+            return 1
         except Exception as e:
             last_error = e
             if attempt >= attempts:

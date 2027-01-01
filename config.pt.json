@@ -5,8 +5,7 @@
   "no_sync": false,
   "incremental": true,
   "download_models": false,
-  "shipdata": false,
-  "shipdata_out": "shipdata/public_test",
+  "shipdata": true,
   "upload": false,
   "upload_gameparams": false,
   "ssh_host": "",
@@ -15,5 +14,8 @@
   "ssh_user": "",
   "ssh_key": "",
   "ssh_password": "",
-  "ssh_remote": ""
+  "ssh_remote_replay": "",
+  "ssh_remote_web": "",
+  "ssh_remote_3dmodel": "",
+  "ssh_remote_ship_changes": ""
 }

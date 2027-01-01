@@ -165,13 +165,15 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
                       [--download-models-pt | --no-download-models-pt]
                       [--shipdata-live | --no-shipdata-live]
                       [--shipdata-pt | --no-shipdata-pt]
-                      [--shipdata-out-live <dir>] [--shipdata-out-pt <dir>]
                       [--upload | --no-upload]
                       [--upload-gameparams | --no-upload-gameparams]
                       [--ssh-host <host>] [--ssh-port <port>] [--ssh-retries <n>]
                       [--ssh-user <user>]
                       [--ssh-key <private_key_file>] [--ssh-password <password>]
-                      [--ssh-remote-live <remote_dir>] [--ssh-remote-pt <remote_dir>]
+                      [--ssh-remote-replay-live <path>] [--ssh-remote-web-live <path>]
+                      [--ssh-remote-3dmodel-live <path>] [--ssh-remote-ship-changes-live <path>]
+                      [--ssh-remote-replay-pt <path>] [--ssh-remote-web-pt <path>]
+                      [--ssh-remote-3dmodel-pt <path>] [--ssh-remote-ship-changes-pt <path>]
 ```
 
 命令行参数优先于对应的配置文件。`--out` / `--client` 是兼容的根目录覆盖：`--out D:/dist` → live 为 `D:/dist/live`、pt 为 `D:/dist/public_test`。
@@ -191,8 +193,7 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
   "no_sync": false,
   "incremental": true,
   "download_models": false,
-  "shipdata": false,
-  "shipdata_out": "shipdata/live",
+  "shipdata": true,
   "upload": false,
   "upload_gameparams": false,
   "ssh_host": "",
@@ -201,11 +202,14 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
   "ssh_user": "",
   "ssh_key": "",
   "ssh_password": "",
-  "ssh_remote": ""
+  "ssh_remote_replay": "",
+  "ssh_remote_web": "",
+  "ssh_remote_3dmodel": "",
+  "ssh_remote_ship_changes": ""
 }
 ```
 
-`config.pt.json` 默认 `"enabled": false`、`"out": "out/public_test"`、`"client": ".client/pt"`、`"shipdata_out": "shipdata/public_test"`，其余字段默认值相同。
+`config.pt.json` 默认 `"enabled": false`、`"out": "out/public_test"`、`"client": ".client/pt"`，其余字段默认值相同。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -215,47 +219,53 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
 | `no_sync` | `false` | 跳过 WGC 版本同步，直接用现有骨架 |
 | `incremental` | `true` | 版本更新时优先使用 WGC 补丁链增量重建包，失败自动回退全量 |
 | `download_models` | `false` | 是否额外下载 `wows-exporter-3dmodel` 需要的模型包（vehicles/camouflage/basecontent 及对应 idx） |
-| `shipdata` | `false` | 构建完成后是否调用根目录 shipdata jar 输出战舰信息 |
-| `shipdata_out` | `shipdata/live` / `shipdata/public_test` | shipdata 输出目录（相对路径按仓库根目录解析） |
+| `shipdata` | `true` | 构建完成后是否调用根目录 shipdata jar 输出战舰信息（固定输出到 `web/wows-info/`） |
 | `upload` | `false` | 该服务器的 SSH 上传开关 |
 | `upload_gameparams` | `false` | SSH 上传时是否包含 `GameParams.data`（仅在上传开启时生效） |
 | `ssh_host` / `ssh_port` / `ssh_user` | 空 / `22` / 当前系统用户 | SSH 目标 |
 | `ssh_retries` | `3` | SSH 上传失败后的重试次数（最多 4 次尝试） |
 | `ssh_key` / `ssh_password` | 空 | 私钥文件路径或密码（`ssh_key` 优先） |
-| `ssh_remote` | 空 | 该服务器输出上传的远程目标目录；留空表示不上传（内容直接上传到该目录，不追加子目录） |
+| `ssh_remote_replay` | 空 | `replay/<版本>/` 版本文件夹内容的上传目标目录；留空不传 |
+| `ssh_remote_web` | 空 | `web/` 内容的上传目标目录；留空不传 |
+| `ssh_remote_3dmodel` | 空 | `3dmodel/` 内容的上传目标目录；留空不传 |
+| `ssh_remote_ship_changes` | 空 | `out/ship-changes.json` 的上传路径：目录（保留文件名）或以 `.json` 结尾的完整文件路径；留空不传 |
 
 ### SSH 上传（可选，默认关闭）
 
-在对应配置里设置 `upload: true` 和 `ssh_remote`，或命令行覆盖。各服务器独立决定是否上传及目标目录：
+在对应配置里设置 `upload: true`，并按需填写四个模块各自的上传路径（`ssh_remote_replay` / `ssh_remote_web` / `ssh_remote_3dmodel` / `ssh_remote_ship_changes`），或命令行覆盖。每个模块独立判断、留空则不传：
+
+- `ssh_remote_replay`：上传当前版本 `replay/<version>/` 文件夹的内容（含 `constants.json`、`scripts/`、`spaces/`、`wowsinfo.json` 等；`GameParams.data` 是否上传由 `upload_gameparams` 控制）
+- `ssh_remote_web`：上传 `web/` 内容（静态资源、`wows-info/` 等）
+- `ssh_remote_3dmodel`：上传 `3dmodel/` 内容
+- `ssh_remote_ship_changes`：上传 `out/ship-changes.json`；填目录（如 `/data/wows`）则放到该目录下并保留文件名，填以 `.json` 结尾的路径（如 `/data/wows/ship-changes.json`）则作为完整目标文件路径
+
 ```bash
-# 只跑 live 并上传到指定目录
+# 只跑 live 并上传各模块到指定路径
 python scripts/run.py --upload \
   --ssh-host example.com --ssh-user deploy --ssh-port 22 \
-  --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
-
-# 两个服务器同时跑，分别上传到不同目录（需各自配置/命令行提供 ssh_remote）
-python scripts/run.py --pt --upload \
-  --ssh-host example.com --ssh-user deploy \
   --ssh-key ~/.ssh/id_ed25519 \
-  --ssh-remote-live /var/www/wows-live --ssh-remote-pt /var/www/wows-pt
+  --ssh-remote-replay-live /data/wows/live/replay/15.11.0.0.13699633 \
+  --ssh-remote-web-live /var/www/wows-live \
+  --ssh-remote-3dmodel-live /data/wows/live/3dmodel \
+  --ssh-remote-ship-changes-live /data/wows/live/ship-changes.json
 
-# 只上传 live：pt 配置里的 ssh_remote 留空即可
+# pt 用对应 -pt 参数；不想传的模块留空即可
 python scripts/run.py --pt --upload \
-  --ssh-host example.com --ssh-user deploy \
-  --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
+  --ssh-host example.com --ssh-user deploy --ssh-key ~/.ssh/id_ed25519 \
+  --ssh-remote-web-pt /var/www/wows-pt
 ```
 
-上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>.json`（默认 `out/.wows_upload_state/`）。远程目录、主机、端口或用户变化时会重新上传全部文件；无变化时不会建立 SSH 连接。`GameParams.data` 始终生成在 `replay/<版本>/` 下，但默认不随 SSH 上传，需要时设置 `upload_gameparams: true`（或 `--upload-gameparams`）。
+上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
 
 上传失败会自动重试，默认失败后再重试 3 次（间隔 5 秒），可通过 `ssh_retries` / `--ssh-retries` 调整；全部失败时本次运行以非零状态退出，且不写入上传完成标记，下次会继续重试。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 
-### 输出战舰信息（shipdata，可选，默认关闭）
+### 输出战舰信息（shipdata，默认开启）
 
-在对应配置里设置 `shipdata: true` 并配置 `shipdata_out`（或命令行 `--shipdata-live` / `--shipdata-pt`）后，每次该服务器的提取流程结束会调用仓库根目录的 `wows-replay-wg-shipdata-1.0.0-SNAPSHOT.jar`（`ShipDataCli`）把 `GameParams.data`（`replay/<版本>/GameParams.data`）编译成战舰信息（`manifest.json`、`ships/`、`meta/`）：
+默认 `shipdata: true`，每次该服务器的提取流程结束会调用仓库根目录的 `wows-replay-wg-shipdata-1.0.0-SNAPSHOT.jar`（`ShipDataCli`）把 `GameParams.data`（`replay/<版本>/GameParams.data`）编译成战舰信息（`manifest.json`、`ships/`、`meta/`），固定输出到 `web/wows-info/`（即 `/static/wows-info/...`，无需配置输出目录）：
 
 ```bash
-python scripts/run.py --shipdata-live --shipdata-out-live D:/shipdata/live
-python scripts/run.py --no-live --pt --shipdata-pt --shipdata-out-pt D:/shipdata/public_test
+# 默认已开启；需要关闭时：
+python scripts/run.py --no-shipdata-live --no-shipdata-pt
 ```
 
 - 需要在系统 `PATH`、`JAVA_HOME` 或 `JAVA_BIN` 中提供 Java 25+ 运行时。
@@ -270,6 +280,19 @@ python scripts/run.py --no-live --pt --shipdata-pt --shipdata-out-pt D:/shipdata
 - 输出目录被重建（build_output 清空）后会重新生成。
 - 需要可运行对应平台的 `wows_shell`（Linux 服务器上已编译好；Windows 本地无法直接执行 Linux 版 `wows_shell`，会跳过并记录日志，除非提供 Windows/WSL 可用的 shell）。
 
+### 战舰改动对比（自动）
+
+当 live 与 pt 同时启用且都开启 `shipdata` 时，流程结束会对比两边的 `web/wows-info/ships/<shipId>.json`（按文件内容哈希，单边缺失也算改动），在输出根目录生成 `out/ship-changes.json`：
+
+```json
+[
+  { "shipId": 3246831056, "changed": true },
+  { "shipId": 4292851696, "changed": false }
+]
+```
+
+按 `shipId` 升序排列，仅包含 `shipId` 与 `changed` 两个字段。
+
 ## 输出结构
 
 每个服务器的配置 `out` 各自指向一个输出目录（默认 `out/live` 与 `out/public_test`）：
@@ -278,6 +301,7 @@ python scripts/run.py --no-live --pt --shipdata-pt --shipdata-out-pt D:/shipdata
 out/
   live/         正式服输出
   public_test/  测试服输出
+  ship-changes.json  双服均开启 shipdata 时生成的战舰改动对比
 ```
 
 每个输出目录内部按模块分为 `replay/`、`web/`、`3dmodel/` 三个文件夹（每次构建先清空对应输出目录）：
@@ -303,6 +327,7 @@ out/live/
     ship-silhouettes/            <shipIndex>.png
     spaces_map/<space>/          minimap.png, minimap_water.png, screen.png, underwater.png, macro.png
     lang/                        en.json.zst, zh_sg.json.zst（按语言分文件，zstd 压缩）
+    wows-info/                   shipdata 输出（manifest.json、ships/、meta/，开启 shipdata 时生成）
   3dmodel/                       预留（3D 模型输出，后续定义）
 ```
 
@@ -317,7 +342,6 @@ out/live/
 | `config.live.json` / `config.pt.json` | 正式服 / 测试服独立配置文件 |
 | `.client/` | 客户端骨架缓存，按服务器隔离为 `live/` 与 `pt/`，已 gitignore |
 | `out/` | 默认输出根目录，下面分 `live/` 与 `public_test/`，已 gitignore |
-| `shipdata/` | shipdata 默认输出目录，已 gitignore |
 | `lib/` | shipdata jar 运行所需的依赖 jar（根目录 jar 为薄 jar 时需要） |
 | `wows-sandbox-build-constants/` | constants.json 生成项目（含编译好的 `build/wows-sandbox/wows_shell`），服务器上部署此目录 |
 | `constants.json` | 由 `scripts.zip` 自动生成的常量文件，位于各服务器 `replay/<版本>/constants.json` |

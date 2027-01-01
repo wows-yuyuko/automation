@@ -1,5 +1,6 @@
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import shutil
@@ -31,8 +32,7 @@ MODE_DEFAULTS = {
         'no_sync': False,
         'incremental': True,
         'download_models': False,
-        'shipdata': False,
-        'shipdata_out': 'shipdata/live',
+        'shipdata': True,
         'upload': False,
         'upload_gameparams': False,
         'ssh_host': '',
@@ -41,7 +41,10 @@ MODE_DEFAULTS = {
         'ssh_user': '',
         'ssh_key': '',
         'ssh_password': '',
-        'ssh_remote': '',
+        'ssh_remote_replay': '',
+        'ssh_remote_web': '',
+        'ssh_remote_3dmodel': '',
+        'ssh_remote_ship_changes': '',
     },
     'pt': {
         'enabled': False,
@@ -50,8 +53,7 @@ MODE_DEFAULTS = {
         'no_sync': False,
         'incremental': True,
         'download_models': False,
-        'shipdata': False,
-        'shipdata_out': 'shipdata/public_test',
+        'shipdata': True,
         'upload': False,
         'upload_gameparams': False,
         'ssh_host': '',
@@ -60,13 +62,17 @@ MODE_DEFAULTS = {
         'ssh_user': '',
         'ssh_key': '',
         'ssh_password': '',
-        'ssh_remote': '',
+        'ssh_remote_replay': '',
+        'ssh_remote_web': '',
+        'ssh_remote_3dmodel': '',
+        'ssh_remote_ship_changes': '',
     },
 }
 SPACE_FILES = ['space.settings', 'minimap.png', 'minimap_water.png', 'screen.png', 'underwater.png', 'macro.png']
 WEB_DIRS = ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes', 'spaces_map', 'lang')
 REPLAY_DIRS = ('scripts', 'constants', 'spaces')
 MODEL_DIR = '3dmodel'
+UPLOAD_PARTS = ('replay', 'web', '3dmodel', 'ship_changes')
 BUILD_MARKER = '.wows_build.json'
 UPLOAD_MARKER = '.wows_upload.json'
 
@@ -222,7 +228,7 @@ def _output_is_current(out_dir, version):
     return True
 
 
-def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remote, upload_gameparams=False):
+def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remotes, upload_gameparams=False):
     marker = _read_json(os.path.join(out_dir, UPLOAD_MARKER))
     if not marker:
         return False
@@ -231,7 +237,7 @@ def _upload_is_current(out_dir, version, ssh_host, ssh_port, ssh_user, ssh_remot
         and marker.get('host') == ssh_host
         and int(marker.get('port', 0)) == ssh_port
         and marker.get('user') == ssh_user
-        and marker.get('remote') == ssh_remote
+        and marker.get('targets') == ssh_remotes
         and bool(marker.get('upload_gameparams')) == bool(upload_gameparams)
     )
 
@@ -266,14 +272,45 @@ def _pick(cli_value, cfg, key, default):
     return default if value is None else value
 
 
-def _resolve_config_path(value, cli_value=None):
-    if not value:
-        return ''
-    if os.path.isabs(value):
-        return value
-    if cli_value is not None:
-        return os.path.abspath(value)
-    return os.path.abspath(os.path.join(ROOT, value))
+def _ship_json_files(out_dir):
+    ships_dir = os.path.join(out_dir, 'web', 'wows-info', 'ships')
+    if not os.path.isdir(ships_dir):
+        return {}
+    return {os.path.splitext(name)[0]: os.path.join(ships_dir, name)
+            for name in os.listdir(ships_dir) if name.endswith('.json')}
+
+
+def _file_digest(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.digest()
+
+
+def write_ship_changes(live_out, pt_out, target_path, log=log):
+    """Compare live/pt shipdata ships/<shipId>.json and write [{shipId, changed}]."""
+    live_files = _ship_json_files(live_out)
+    pt_files = _ship_json_files(pt_out)
+    if not live_files or not pt_files:
+        log("Ship changes: shipdata output missing (live={}, pt={}), skipping".format(
+            len(live_files), len(pt_files)))
+        return None
+    ids = sorted(set(live_files) | set(pt_files),
+                 key=lambda x: (0, int(x)) if x.isdigit() else (1, x))
+    rows = []
+    changed = 0
+    for sid in ids:
+        lp = live_files.get(sid)
+        pp = pt_files.get(sid)
+        diff = lp is None or pp is None or _file_digest(lp) != _file_digest(pp)
+        if diff:
+            changed += 1
+        rows.append({'shipId': int(sid) if sid.isdigit() else sid, 'changed': diff})
+    os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
+    _write_json(target_path, rows)
+    log("Ship changes: {}/{} changed -> {}".format(changed, len(rows), target_path))
+    return target_path
 
 
 if __name__ == '__main__':
@@ -314,8 +351,6 @@ if __name__ == '__main__':
                         help='run shipdata compiler for public test after build')
     parser.add_argument('--no-shipdata-pt', dest='shipdata_pt', action='store_false', default=None,
                         help='disable shipdata compiler for public test')
-    parser.add_argument('--shipdata-out-live', default=None, help='shipdata output directory for live')
-    parser.add_argument('--shipdata-out-pt', default=None, help='shipdata output directory for public test')
     parser.add_argument('--upload', dest='upload', action='store_true', default=None,
                         help='enable SSH upload after build')
     parser.add_argument('--no-upload', dest='upload', action='store_false', default=None,
@@ -331,8 +366,12 @@ if __name__ == '__main__':
     parser.add_argument('--ssh-user', default=None, help='SSH user (default: current OS user)')
     parser.add_argument('--ssh-key', help='SSH private key file (e.g. ~/.ssh/id_ed25519)')
     parser.add_argument('--ssh-password', help='SSH password (used when --ssh-key is not given)')
-    parser.add_argument('--ssh-remote-live', help='remote target directory for live output')
-    parser.add_argument('--ssh-remote-pt', help='remote target directory for public test output')
+    for part in UPLOAD_PARTS:
+        for mode_key, _gid, _cfg in MODE_SPECS:
+            parser.add_argument(
+                '--ssh-remote-{}-{}'.format(part.replace('_', '-'), mode_key),
+                dest='ssh_remote_{}_{}'.format(part, mode_key), default=None,
+                help='remote upload path for {} ({})'.format(part, mode_key))
     args = parser.parse_args()
 
     out_override = os.path.abspath(args.out) if args.out is not None else None
@@ -363,9 +402,6 @@ if __name__ == '__main__':
         download_models = bool(_pick(dm_cli, cfg, 'download_models', MODE_DEFAULTS[mode_key]['download_models']))
         sd_cli = args.shipdata_live if mode_key == 'live' else args.shipdata_pt
         shipdata = bool(_pick(sd_cli, cfg, 'shipdata', MODE_DEFAULTS[mode_key]['shipdata']))
-        sdo_cli = args.shipdata_out_live if mode_key == 'live' else args.shipdata_out_pt
-        sdo_raw = str(_pick(sdo_cli, cfg, 'shipdata_out', MODE_DEFAULTS[mode_key]['shipdata_out']))
-        shipdata_out = _resolve_config_path(sdo_raw, sdo_cli)
 
         upload_cli = args.upload
         upload = bool(upload_cli) if upload_cli is not None else bool(cfg.get('upload', False))
@@ -378,8 +414,11 @@ if __name__ == '__main__':
         ssh_user = ssh_user_raw or getpass.getuser()
         ssh_key = str(args.ssh_key) if args.ssh_key is not None else str(cfg.get('ssh_key', ''))
         ssh_password = str(args.ssh_password) if args.ssh_password is not None else str(cfg.get('ssh_password', ''))
-        remote_cli = args.ssh_remote_live if mode_key == 'live' else args.ssh_remote_pt
-        ssh_remote = str(remote_cli) if remote_cli is not None else str(cfg.get('ssh_remote', ''))
+        ssh_remotes = {}
+        for part in UPLOAD_PARTS:
+            cli_val = getattr(args, 'ssh_remote_{}_{}'.format(part, mode_key))
+            ssh_remotes[part] = (str(cli_val) if cli_val is not None
+                                 else str(cfg.get('ssh_remote_' + part, '') or ''))
 
         modes[mode_key] = {
             'enabled': enabled,
@@ -389,7 +428,6 @@ if __name__ == '__main__':
             'incremental': incremental,
             'download_models': download_models,
             'shipdata': shipdata,
-            'shipdata_out': shipdata_out,
             'upload': upload,
             'upload_gameparams': upload_gameparams,
             'ssh_host': ssh_host,
@@ -398,7 +436,7 @@ if __name__ == '__main__':
             'ssh_user': ssh_user,
             'ssh_key': ssh_key,
             'ssh_password': ssh_password,
-            'ssh_remote': ssh_remote,
+            'ssh_remotes': ssh_remotes,
         }
 
     enabled_modes = [k for k in ('live', 'pt') if modes[k]['enabled']]
@@ -406,9 +444,7 @@ if __name__ == '__main__':
         parser.error('at least one of live/pt must be enabled')
     for k in enabled_modes:
         m = modes[k]
-        if m['shipdata'] and not m['shipdata_out']:
-            parser.error('{} shipdata requires shipdata_out (config or CLI)'.format(k))
-        if m['upload'] and m['ssh_remote'] and not m['ssh_host']:
+        if m['upload'] and any(m['ssh_remotes'].values()) and not m['ssh_host']:
             parser.error('{} upload requires ssh_host (config or CLI)'.format(k))
     if any(modes[k]['shipdata'] for k in enabled_modes) and not os.path.isfile(os.path.join(ROOT, SHIPDATA_JAR)):
         parser.error('shipdata enabled but jar not found: {}'.format(SHIPDATA_JAR))
@@ -458,42 +494,78 @@ if __name__ == '__main__':
                 log("constants generation failed: {}".format(e))
 
             if m['shipdata']:
-                sd_out = m['shipdata_out']
-                sd_in = os.path.join(out_dir, 'replay', str(version), 'GameParams.data') if version else ''
-                if not os.path.isfile(sd_in):
-                    sd_in = os.path.join(SCRIPTS, 'content', 'GameParams.data')
-                if not os.path.isfile(sd_in):
-                    raise FileNotFoundError("GameParams.data not found for shipdata")
-                log("Generating shipdata for {} into {}".format(mode_key, sd_out))
-                run_shipdata(sd_in, sd_out, version=version, log=log)
-                log("Shipdata done: {}".format(sd_out))
+                sd_out = os.path.join(out_dir, 'web', 'wows-info')
+                if not need_build and os.path.isfile(os.path.join(sd_out, 'manifest.json')):
+                    log("Shipdata already up to date for {}, skipping".format(version))
+                else:
+                    sd_in = os.path.join(out_dir, 'replay', str(version), 'GameParams.data') if version else ''
+                    if not os.path.isfile(sd_in):
+                        sd_in = os.path.join(SCRIPTS, 'content', 'GameParams.data')
+                    if not os.path.isfile(sd_in):
+                        raise FileNotFoundError("GameParams.data not found for shipdata")
+                    log("Generating shipdata for {} into {}".format(mode_key, sd_out))
+                    run_shipdata(sd_in, sd_out, version=version, log=log)
+                    log("Shipdata done: {}".format(sd_out))
 
             if m['upload']:
-                remote_dir = m['ssh_remote']
-                if not remote_dir:
-                    log("ssh_remote is empty, skipping upload for {}".format(mode_key))
+                remotes = m['ssh_remotes']
+                if not any(remotes.values()):
+                    log("ssh_remote_* is empty, skipping upload for {}".format(mode_key))
                 else:
                     need_upload = need_build or version is None or not _upload_is_current(
-                        out_dir, version, m['ssh_host'], m['ssh_port'], m['ssh_user'], remote_dir,
+                        out_dir, version, m['ssh_host'], m['ssh_port'], m['ssh_user'], remotes,
                         m['upload_gameparams'])
                     if need_upload:
-                        from upload import upload_dir
-                        log("Uploading {} to {}@{}:{}".format(out_dir, m['ssh_user'], m['ssh_host'], remote_dir))
-                        upload_dir(out_dir, m['ssh_host'], remote_dir, user=m['ssh_user'], port=m['ssh_port'],
-                                   key_file=m['ssh_key'], password=m['ssh_password'], retries=m['ssh_retries'],
-                                   skip_names=() if m['upload_gameparams'] else ('GameParams.data',),
-                                   state_file=upload_state_file, log=log)
+                        from upload import upload_dir, upload_file
+                        out_parent = os.path.dirname(out_dir)
+                        state_dir = os.path.dirname(upload_state_file)
+                        parts = {
+                            'replay': (os.path.join(out_dir, 'replay', str(version)), 'dir',
+                                       () if m['upload_gameparams'] else ('GameParams.data',)),
+                            'web': (os.path.join(out_dir, 'web'), 'dir', ()),
+                            '3dmodel': (os.path.join(out_dir, MODEL_DIR), 'dir', ()),
+                            'ship_changes': (os.path.join(out_parent, 'ship-changes.json'), 'file', ()),
+                        }
+                        for part in UPLOAD_PARTS:
+                            remote = remotes.get(part)
+                            if not remote:
+                                continue
+                            local_path, kind, skip = parts[part]
+                            if not os.path.exists(local_path):
+                                log("upload {}: missing {}, skipping".format(part, local_path))
+                                continue
+                            part_state = os.path.join(state_dir, '{}-{}.json'.format(mode_key, part))
+                            log("Uploading {} {} to {}@{}:{}".format(
+                                part, local_path, m['ssh_user'], m['ssh_host'], remote))
+                            if kind == 'file':
+                                upload_file(local_path, m['ssh_host'], remote, user=m['ssh_user'],
+                                            port=m['ssh_port'], key_file=m['ssh_key'], password=m['ssh_password'],
+                                            retries=m['ssh_retries'], state_file=part_state, log=log)
+                            else:
+                                upload_dir(local_path, m['ssh_host'], remote, user=m['ssh_user'],
+                                           port=m['ssh_port'], key_file=m['ssh_key'], password=m['ssh_password'],
+                                           retries=m['ssh_retries'], skip_names=skip,
+                                           state_file=part_state, log=log)
                         _write_json(os.path.join(out_dir, UPLOAD_MARKER), {
                             'version': version,
                             'host': m['ssh_host'],
                             'port': m['ssh_port'],
                             'user': m['ssh_user'],
-                            'remote': remote_dir,
+                            'targets': remotes,
                             'upload_gameparams': bool(m['upload_gameparams']),
                             'uploaded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                         })
                     else:
                         log("Upload already up to date for {}, skipping upload".format(version))
+
+        if (modes['live']['enabled'] and modes['pt']['enabled']
+                and modes['live']['shipdata'] and modes['pt']['shipdata']):
+            live_out = os.path.abspath(modes['live']['out'])
+            pt_out = os.path.abspath(modes['pt']['out'])
+            base = os.path.dirname(live_out)
+            if os.path.dirname(pt_out) != base:
+                base = os.path.join(ROOT, 'out')
+            write_ship_changes(live_out, pt_out, os.path.join(base, 'ship-changes.json'))
     except Exception as e:
         traceback.print_exc()
         log(e)
