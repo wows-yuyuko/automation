@@ -33,12 +33,15 @@ def _sha256(path):
     return h.hexdigest()
 
 
+_INTERNAL_MARKERS = (".wows_upload.json", ".wows_constants.json")
+
+
 def _collect_files(local_dir, skip_names):
     files = []
     for root, dirs, names in os.walk(local_dir):
         dirs.sort()
         for name in sorted(names):
-            if name.startswith(".wows_") or name in skip_names:
+            if name in _INTERNAL_MARKERS or name in skip_names:
                 continue
             full = os.path.join(root, name)
             rel = os.path.relpath(full, local_dir).replace(os.sep, "/")

@@ -72,6 +72,7 @@ def _select_client_entries(entries, packages, download_models=False):
         wanted += [e for e in idx_all if e["filename"] == "bin/{}/idx/{}.idx".format(latest_bin, pkg)]
     for pkg in packages:
         wanted += [e for e in files if e["filename"].startswith("res_packages/{}_".format(pkg)) and e["filename"].endswith(".pkg")]
+    wanted += [e for e in files if e["filename"] == "bin/{}/res/scripts.zip".format(latest_bin)]
     if download_models:
         model_pkgs = [
             e for e in files
@@ -393,6 +394,7 @@ def sync_client(game_id, dest, packages=None, force=False, download_models=False
     if (not force and previous == version and state.get("packages") == list(packages)
             and state.get("langs") == list(LANGS)
             and bool(state.get("download_models")) == bool(download_models)
+            and any(p.endswith("/res/scripts.zip") for p in state.get("files", []))
             and state.get("files")):
         if all(os.path.isfile(os.path.join(dest, p.replace("/", os.sep))) for p in state["files"]):
             log("{} {} already up to date in {}".format(game_id, version, dest))

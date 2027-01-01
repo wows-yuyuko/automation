@@ -7,8 +7,11 @@ import subprocess
 import sys
 import time
 import traceback
+import xml.etree.ElementTree as ET
 
 from shipdata import JAR_NAME as SHIPDATA_JAR, run_shipdata
+from constants_gen import ensure_constants
+from replay_wowsinfo import build_replay_wowsinfo
 from wgc_client import sync_client
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,10 +64,11 @@ MODE_DEFAULTS = {
     },
 }
 SPACE_FILES = ['space.settings', 'minimap.png', 'minimap_water.png', 'screen.png', 'underwater.png', 'macro.png']
+WEB_DIRS = ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes', 'spaces_map', 'lang')
+REPLAY_DIRS = ('scripts', 'constants', 'spaces')
+MODEL_DIR = '3dmodel'
 BUILD_MARKER = '.wows_build.json'
 UPLOAD_MARKER = '.wows_upload.json'
-REQUIRED_OUTPUT_DIRS = ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes',
-                        'spaces_map', 'lang', 'scripts', 'constants')
 
 
 def log(message):
@@ -138,7 +142,7 @@ def copy_filtered(src: str, dest: str, keep: list) -> None:
                 shutil.copy2(os.path.join(root, f), d)
 
 
-def build_output(client_path: str, out_dir: str) -> None:
+def build_output(client_path: str, out_dir: str, version: str) -> None:
     log("Building data from {} into {}".format(client_path, out_dir))
 
     python_path = '"{}"'.format(sys.executable)
@@ -152,14 +156,25 @@ def build_output(client_path: str, out_dir: str) -> None:
         shutil.rmtree(out_dir)
     os.makedirs(out_dir)
 
-    # static asset dirs + per-language files
-    for name in ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes', 'lang'):
-        move('./' + name, os.path.join(out_dir, name))
+    web_dir = os.path.join(out_dir, 'web')
+    replay_dir = os.path.join(out_dir, 'replay', version)
+    model_dir = os.path.join(out_dir, MODEL_DIR)
+    for d in (web_dir, replay_dir, model_dir):
+        os.makedirs(d)
 
-    move('./content/GameParams.data', os.path.join(out_dir, 'GameParams.data'))
-    copy_filtered('spaces', os.path.join(out_dir, 'spaces_map'), SPACE_FILES)
-    move('./scripts', os.path.join(out_dir, 'scripts'))
-    move('./gui/data/constants', os.path.join(out_dir, 'constants'))
+    # web: browser static assets
+    for name in ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes', 'lang'):
+        move('./' + name, os.path.join(web_dir, name))
+    copy_filtered('spaces', os.path.join(web_dir, 'spaces_map'),
+                  [f for f in SPACE_FILES if f != 'space.settings'])
+
+    # replay: version-scoped data for wows-replay-wg
+    move('./content/GameParams.data', os.path.join(replay_dir, 'GameParams.data'))
+    copy_filtered('spaces', os.path.join(replay_dir, 'spaces'), ['space.settings'])
+    move('./scripts', os.path.join(replay_dir, 'scripts'))
+    move('./gui/data/constants', os.path.join(replay_dir, 'constants'))
+    counts = build_replay_wowsinfo('wowsinfo.json', os.path.join(replay_dir, 'wowsinfo.json'))
+    log("replay wowsinfo.json: {}".format(', '.join('{}={}'.format(k, v) for k, v in counts.items())))
 
 
 def _read_json(path):
@@ -175,15 +190,34 @@ def _write_json(path, data):
         json.dump(data, f, indent=2)
 
 
+def _client_version(client_dir):
+    state = _read_json(os.path.join(client_dir, '.wgc_client.json'))
+    if isinstance(state, dict) and state.get('version'):
+        return state['version']
+    try:
+        node = ET.parse(os.path.join(client_dir, 'game_info.xml')).getroot().find('version')
+        if node is not None and node.get('installed'):
+            return node.get('installed')
+    except Exception:
+        pass
+    return None
+
+
 def _output_is_current(out_dir, version):
-    if not os.path.isdir(out_dir):
+    if not os.path.isdir(out_dir) or not version:
         return False
     marker = _read_json(os.path.join(out_dir, BUILD_MARKER))
     if not marker or marker.get('version') != version:
         return False
-    if not all(os.path.isdir(os.path.join(out_dir, d)) for d in REQUIRED_OUTPUT_DIRS):
+    web_dir = os.path.join(out_dir, 'web')
+    replay_dir = os.path.join(out_dir, 'replay', str(version))
+    if not all(os.path.isdir(os.path.join(web_dir, d)) for d in WEB_DIRS):
         return False
-    if not os.path.isfile(os.path.join(out_dir, 'GameParams.data')):
+    if not all(os.path.isdir(os.path.join(replay_dir, d)) for d in REPLAY_DIRS):
+        return False
+    if not os.path.isfile(os.path.join(replay_dir, 'GameParams.data')):
+        return False
+    if not os.path.isfile(os.path.join(replay_dir, 'wowsinfo.json')):
         return False
     return True
 
@@ -397,24 +431,35 @@ if __name__ == '__main__':
                 info = sync_client(game_id, client_dir, download_models=m['download_models'],
                                    incremental=m['incremental'])
                 version = info.get('version')
-                if info.get('up_to_date') and _output_is_current(out_dir, version):
+                if not info.get('version_changed') and _output_is_current(out_dir, version):
                     need_build = False
                 elif info.get('up_to_date'):
                     log("Output {} is missing or outdated for {}".format(out_dir, version))
+            if not version:
+                version = _client_version(client_dir)
 
             if need_build:
-                build_output(client_dir, out_dir)
-                _write_json(os.path.join(out_dir, BUILD_MARKER), {
+                if not version:
+                    raise RuntimeError("cannot determine game version for {} (no sync result and no client game_info.xml)".format(mode_key))
+                build_output(client_dir, out_dir, version)
+                marker = {
                     'version': version,
                     'built_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-                })
+                }
+                _write_json(os.path.join(out_dir, BUILD_MARKER), marker)
+                _write_json(os.path.join(out_dir, 'web', BUILD_MARKER), marker)
             else:
                 log("No update ({}), skipping build".format(version))
             log("Done: {}".format(out_dir))
 
+            try:
+                ensure_constants(out_dir, client_dir, mode_key, version=version, log=log, project_root=ROOT)
+            except Exception as e:
+                log("constants generation failed: {}".format(e))
+
             if m['shipdata']:
                 sd_out = m['shipdata_out']
-                sd_in = os.path.join(out_dir, 'GameParams.data')
+                sd_in = os.path.join(out_dir, 'replay', str(version), 'GameParams.data') if version else ''
                 if not os.path.isfile(sd_in):
                     sd_in = os.path.join(SCRIPTS, 'content', 'GameParams.data')
                 if not os.path.isfile(sd_in):

@@ -106,7 +106,7 @@ python scripts/run.py --no-live --pt           # 只跑 public_test，输出 out
 | `locale` | `en`、`zh_sg` 的 `global.mo` | 几 MB |
 | `sdcontent` | 全部地图包（`spaces_*` / `e15_*` 等）及 idx | ~21.7 GB |
 
-默认全量骨架约 27 GB。
+默认全量骨架约 27 GB。此外骨架始终会额外下载 `bin/<build>/res/scripts.zip`（约 55 MB，客户端脚本包），位置在 `.client/<live|pt>/bin/<build>/res/scripts.zip`。
 
 #### 下载模型文件开关（`download_models`）
 
@@ -227,7 +227,6 @@ python scripts/run.py [--config-live <path>] [--config-pt <path>]
 ### SSH 上传（可选，默认关闭）
 
 在对应配置里设置 `upload: true` 和 `ssh_remote`，或命令行覆盖。各服务器独立决定是否上传及目标目录：
-
 ```bash
 # 只跑 live 并上传到指定目录
 python scripts/run.py --upload \
@@ -246,13 +245,13 @@ python scripts/run.py --pt --upload \
   --ssh-key ~/.ssh/id_ed25519 --ssh-remote-live /var/www/wows-live
 ```
 
-上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>.json`（默认 `out/.wows_upload_state/`）。远程目录、主机、端口或用户变化时会重新上传全部文件；无变化时不会建立 SSH 连接。`GameParams.data` 始终生成在本地输出目录，但默认不随 SSH 上传，需要时设置 `upload_gameparams: true`（或 `--upload-gameparams`）。
+上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>.json`（默认 `out/.wows_upload_state/`）。远程目录、主机、端口或用户变化时会重新上传全部文件；无变化时不会建立 SSH 连接。`GameParams.data` 始终生成在 `replay/<版本>/` 下，但默认不随 SSH 上传，需要时设置 `upload_gameparams: true`（或 `--upload-gameparams`）。
 
 上传失败会自动重试，默认失败后再重试 3 次（间隔 5 秒），可通过 `ssh_retries` / `--ssh-retries` 调整；全部失败时本次运行以非零状态退出，且不写入上传完成标记，下次会继续重试。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 
 ### 输出战舰信息（shipdata，可选，默认关闭）
 
-在对应配置里设置 `shipdata: true` 并配置 `shipdata_out`（或命令行 `--shipdata-live` / `--shipdata-pt`）后，每次该服务器的提取流程结束会调用仓库根目录的 `wows-replay-wg-shipdata-1.0.0-SNAPSHOT.jar`（`ShipDataCli`）把 `GameParams.data` 编译成战舰信息（`manifest.json`、`ships/`、`meta/`）：
+在对应配置里设置 `shipdata: true` 并配置 `shipdata_out`（或命令行 `--shipdata-live` / `--shipdata-pt`）后，每次该服务器的提取流程结束会调用仓库根目录的 `wows-replay-wg-shipdata-1.0.0-SNAPSHOT.jar`（`ShipDataCli`）把 `GameParams.data`（`replay/<版本>/GameParams.data`）编译成战舰信息（`manifest.json`、`ships/`、`meta/`）：
 
 ```bash
 python scripts/run.py --shipdata-live --shipdata-out-live D:/shipdata/live
@@ -261,6 +260,15 @@ python scripts/run.py --no-live --pt --shipdata-pt --shipdata-out-pt D:/shipdata
 
 - 需要在系统 `PATH`、`JAVA_HOME` 或 `JAVA_BIN` 中提供 Java 25+ 运行时。
 - 当前根目录的 shipdata jar 是薄 jar，依赖 jar 放在根目录 `lib/`（`wows-replay-wg-core` 与 Jackson），运行时一起加入 classpath；如果换成自带依赖的 fat jar 也不影响。
+
+### 生成 constants.json（自动）
+
+同步客户端后如果骨架里存在 `bin/<build>/res/scripts.zip`，会自动调用仓库下的 `wows-sandbox-build-constants/`（`build_constants.py` + 编译好的 `wows_shell`）从该 `scripts.zip` 生成常量，输出固定命名为对应服务器 `replay/<版本>/constants.json`（即 `out/live/replay/<版本>/constants.json`、`out/public_test/replay/<版本>/constants.json`；临时写 `constants.json.tmp` 校验后原子替换）：
+
+- 项目目录查找顺序：环境变量 `WOWS_CONSTANTS_PROJECT` → `<repo>/wows-sandbox-build-constants` → `<repo>/../wows-sandbox-build-constants`；找不到或 `build/wows-sandbox/wows_shell` 缺失时打印提示并跳过，不影响主流程。
+- 生成记录保存在 `out/.wows_constants.json`（按 live/pt 分别记录 build 与 scripts.zip 的大小/mtime），同版本重复运行会跳过；`scripts.zip` 更新（游戏发新版本）后重新生成并覆盖对应输出目录的 `constants.json`。
+- 输出目录被重建（build_output 清空）后会重新生成。
+- 需要可运行对应平台的 `wows_shell`（Linux 服务器上已编译好；Windows 本地无法直接执行 Linux 版 `wows_shell`，会跳过并记录日志，除非提供 Windows/WSL 可用的 shell）。
 
 ## 输出结构
 
@@ -272,26 +280,35 @@ out/
   public_test/  测试服输出
 ```
 
-每个输出目录内部结构相同（每次构建先清空对应目录）：
+每个输出目录内部按模块分为 `replay/`、`web/`、`3dmodel/` 三个文件夹（每次构建先清空对应输出目录）：
 
 ```
-assets/            achievements/ ammo/ camouflages/ consumables/ flags/
-                   modules/ permoflages/ ships/ skills/ upgrades/
-battle_hud/        buff/ icon_frag/
-minimap-type/      plane/ (own_tactical_map.png + airsupport/ consumables/ controllable/)
-ribbons/           ribbon_*.png + subribbons/
-ship-silhouettes/  <shipIndex>.png
-spaces_map/<space>/ space.settings, minimap.png, minimap_water.png, screen.png,
-                   underwater.png, macro.png
-lang/              en.json.zst, zh_sg.json.zst（按语言分文件，zstd 压缩）
-scripts/
-constants/
-GameParams.data
+out/live/
+  .wows_build.json               构建标记（version / built_at）
+  replay/
+    <version>/                   .wows_build.json 里的 version（如 15.11.0.0.13699633）
+      GameParams.data            始终输出；是否随 SSH 上传由 upload_gameparams 控制（默认不上传）
+      constants.json             由 scripts.zip 自动生成
+      constants/                 常量 XML（gui/data/constants）
+      scripts/                   实体定义（entities.xml / entity_defs/ ...）
+      spaces/<space>/space.settings
+      wowsinfo.json              精简版 wowsinfo（仅 replay 解析所需字段，与 constants.json 同级）
+  web/
+    .wows_build.json             与输出根同名标记的副本（web 前端读取 /static/.wows_build.json）
+    assets/                      achievements/ ammo/ camouflages/ consumables/ flags/
+                                 modules/ permoflages/ ships/ skills/ upgrades/
+    battle_hud/                  buff/ icon_frag/
+    minimap-type/                plane/ (own_tactical_map.png + airsupport/ consumables/ controllable/)
+    ribbons/                     ribbon_*.png + subribbons/
+    ship-silhouettes/            <shipIndex>.png
+    spaces_map/<space>/          minimap.png, minimap_water.png, screen.png, underwater.png, macro.png
+    lang/                        en.json.zst, zh_sg.json.zst（按语言分文件，zstd 压缩）
+  3dmodel/                       预留（3D 模型输出，后续定义）
 ```
 
-- `GameParams.data` 始终输出到输出目录；是否随 SSH 上传由 `upload_gameparams` 控制，默认不上传。
-- `wowsinfo.json`、`camoboost.json`、`dog_tag.json` 等中间产物留在 `scripts/` 工作目录，不进入输出目录。
-- `.wows_build.json` / `.wows_upload.json` 是位于输出目录内的构建/上传状态标记，上传时会自动跳过 `.wows_*` 文件。
+- `replay/<version>/wowsinfo.json` 是完整 `wowsinfo.json` 的精简投影，只保留 wows-replay-wg `WowsInfo` 解析的字段：`ships`（type/consumables）、`modernizations`（id/name/icon）、`abilities`（nation/name/id/icon/filter/type/abilities[].logic）、`exteriors`（id/type/icon/name）、`skills`（skillType/name/description）、`aircrafts`（id/type/nation/name/bombName）、`projectiles`（ammoType）。
+- `wowsinfo.json`（完整版）、`camoboost.json`、`dog_tag.json` 等中间产物留在 `scripts/` 工作目录，不进入输出目录。
+- `.wows_build.json` 是构建状态标记（输出根与 `web/` 各一份，会随上传）；`.wows_upload.json` 是上传状态标记，上传时自动跳过。
 
 ## 目录说明
 
@@ -302,6 +319,8 @@ GameParams.data
 | `out/` | 默认输出根目录，下面分 `live/` 与 `public_test/`，已 gitignore |
 | `shipdata/` | shipdata 默认输出目录，已 gitignore |
 | `lib/` | shipdata jar 运行所需的依赖 jar（根目录 jar 为薄 jar 时需要） |
+| `wows-sandbox-build-constants/` | constants.json 生成项目（含编译好的 `build/wows-sandbox/wows_shell`），服务器上部署此目录 |
+| `constants.json` | 由 `scripts.zip` 自动生成的常量文件，位于各服务器 `replay/<版本>/constants.json` |
 | `.cargo-target/` | Rust 编译缓存，已 gitignore |
 | `vendor/wgc_download/` | wgc-download 源码，随仓库提交 |
 | `vendor/wowsunpack/` | 编译出的 wowsunpack 二进制，已 gitignore |

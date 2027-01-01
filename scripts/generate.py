@@ -945,6 +945,10 @@ class WoWsGenerate:
         name = self._IDS(key)
         self._lang_keys.append(name)
         aircraft['name'] = name
+        # replay WowsInfo keys aircrafts by GameParams id and resolves bombName -> projectile
+        aircraft['id'] = item['id']
+        if item.get('bombName'):
+            aircraft['bombName'] = item['bombName']
 
         if aircraft_type in ['Fighter', 'Bomber', 'Skip', 'Scout', 'Dive', 'Smoke']:
             hangarSettings = item['hangarSettings']
