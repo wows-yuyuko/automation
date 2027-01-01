@@ -37,11 +37,15 @@ def find_scripts_zip(client_dir):
 def _replay_version(out_dir, version):
     if version:
         return str(version)
-    try:
-        with open(os.path.join(out_dir, ".wows_build.json"), "r", encoding="utf-8") as f:
-            return str(json.load(f).get("version") or "") or None
-    except Exception:
-        return None
+    for name in ("wows_build.json", ".wows_build.json"):
+        try:
+            with open(os.path.join(out_dir, name), "r", encoding="utf-8") as f:
+                value = str(json.load(f).get("version") or "")
+            if value:
+                return value
+        except Exception:
+            continue
+    return None
 
 
 def ensure_constants(out_dir, client_dir, mode_key, version=None, log=print, project_root=None):
@@ -54,7 +58,7 @@ def ensure_constants(out_dir, client_dir, mode_key, version=None, log=print, pro
         return None
     ver = _replay_version(out_dir, version)
     if not ver:
-        log("constants: replay version unknown (no version and no .wows_build.json), skipping")
+        log("constants: replay version unknown (no version and no wows_build.json), skipping")
         return None
     out_path = os.path.join(out_dir, "replay", ver, "constants.json")
     marker_path = os.path.join(os.path.dirname(os.path.abspath(out_dir)), ".wows_constants.json")

@@ -76,7 +76,7 @@ WEB_DIRS = ('assets', 'battle_hud', 'minimap-type', 'ribbons', 'ship-silhouettes
 REPLAY_DIRS = ('scripts', 'constants', 'spaces')
 MODEL_DIR = '3dmodel'
 UPLOAD_PARTS = ('replay', 'web', '3dmodel', 'ship_changes')
-BUILD_MARKER = '.wows_build.json'
+BUILD_MARKER = 'wows_build.json'
 UPLOAD_MARKER = '.wows_upload.json'
 
 

@@ -150,7 +150,7 @@ python scripts/run.py --no-sync
 默认每次运行先查 WGC 清单：
 
 - 有更新（或输出目录缺失、版本标记不匹配）→ 正常解包/生成并重建输出；
-- 无更新且输出目录已包含对应版本标记（`.wows_build.json`）→ 跳过该服务器整个本地解析过程，不重新解包/生成；
+- 无更新且输出目录已包含对应版本标记（`wows_build.json`）→ 跳过该服务器整个本地解析过程，不重新解包/生成；
 - live 与 public_test 的配置文件、输出目录、客户端骨架、版本标记均完全独立；
 - `--no-sync` 不查更新，始终执行构建；
 - 若已开启上传且该版本此前已成功上传到同一目标（`.wows_upload.json`），无更新时上传也会跳过；之前上传失败则会重试上传。
@@ -256,7 +256,7 @@ python scripts/run.py --pt --upload \
   --ssh-remote-web-pt /var/www/wows-pt
 ```
 
-上传顺序：先 web 静态资源（不含 `.wows_build.json`）、再 `ship-changes.json`，最后上传 `web/.wows_build.json`（版本号文件）；`ship-changes.json` 与 `.wows_build.json` 固定最后上传。上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
+上传顺序：先 web 静态资源（不含 `wows_build.json`）、再 `ship-changes.json`，最后上传 `web/wows_build.json`（版本号文件）；`ship-changes.json` 与 `wows_build.json` 固定最后上传。上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
 
 上传失败会自动重试，默认失败后再重试 3 次（间隔 5 秒），可通过 `ssh_retries` / `--ssh-retries` 调整；全部失败时本次运行以非零状态退出，且不写入上传完成标记，下次会继续重试。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 
@@ -309,9 +309,9 @@ out/
 
 ```
 out/live/
-  .wows_build.json               构建标记（version / built_at）
+  wows_build.json               构建标记（version / built_at）
   replay/
-    <version>/                   .wows_build.json 里的 version（如 15.11.0.0.13699633）
+    <version>/                   wows_build.json 里的 version（如 15.11.0.0.13699633）
       GameParams.data            始终输出；是否随 SSH 上传由 upload_gameparams 控制（默认不上传）
       constants.json             由 scripts.zip 自动生成
       constants/                 常量 XML（gui/data/constants）
@@ -319,7 +319,7 @@ out/live/
       spaces/<space>/space.settings
       wowsinfo.json              精简版 wowsinfo（仅 replay 解析所需字段，与 constants.json 同级）
   web/
-    .wows_build.json             与输出根同名标记的副本（web 前端读取 /static/.wows_build.json）
+    wows_build.json             与输出根同名标记的副本（web 前端读取 /static/wows_build.json）
     assets/                      achievements/ ammo/ camouflages/ consumables/ flags/
                                  modules/ permoflages/ ships/ skills/ upgrades/
     battle_hud/                  buff/ icon_frag/
@@ -334,7 +334,7 @@ out/live/
 
 - `replay/<version>/wowsinfo.json` 是完整 `wowsinfo.json` 的精简投影，只保留 wows-replay-wg `WowsInfo` 解析的字段：`ships`（type/consumables）、`modernizations`（id/name/icon）、`abilities`（nation/name/id/icon/filter/type/abilities[].logic）、`exteriors`（id/type/icon/name）、`skills`（skillType/name/description）、`aircrafts`（id/type/nation/name/bombName）、`projectiles`（ammoType）。
 - `wowsinfo.json`（完整版）、`camoboost.json`、`dog_tag.json` 等中间产物留在 `scripts/` 工作目录，不进入输出目录。
-- `.wows_build.json` 是构建状态标记（输出根与 `web/` 各一份，会随上传）；`.wows_upload.json` 是上传状态标记，上传时自动跳过。
+- `wows_build.json` 是构建状态标记（输出根与 `web/` 各一份，会随上传）；`.wows_upload.json` 是上传状态标记，上传时自动跳过。
 
 ## 目录说明
 
