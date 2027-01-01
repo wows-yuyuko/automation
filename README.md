@@ -256,7 +256,7 @@ python scripts/run.py --pt --upload \
   --ssh-remote-web-pt /var/www/wows-pt
 ```
 
-上传顺序：先 web 静态资源（不含 `wows_build.json`）、再 `ship-changes.json`，最后上传 `web/wows_build.json`（版本号文件）；`ship-changes.json` 与 `wows_build.json` 固定最后上传。上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
+目录上传会先把本次需上传的文件（新增/变化）本地打包成 zip，通过一次 SFTP 传输后在远端 `unzip` 解压到目标目录（单文件如 `ship-changes.json`、`wows_build.json` 仍直接上传）。上传顺序：先 web 静态资源（不含 `wows_build.json`）、再 `ship-changes.json`，最后上传 `web/wows_build.json`（版本号文件）；`ship-changes.json` 与 `wows_build.json` 固定最后上传。上传前会计算每个文件的 SHA-256 并与状态文件比较，仅上传新增或内容变化的文件；每个模块独立状态文件位于对应 `out` 目录的上一级 `.wows_upload_state/<live|pt>-<replay|web|3dmodel|ship_changes>.json`（默认 `out/.wows_upload_state/`）。某个模块的远程路径、主机、端口或用户变化时该模块会重新上传全部文件；无变化时不会建立 SSH 连接。
 
 上传失败会自动重试，默认失败后再重试 3 次（间隔 5 秒），可通过 `ssh_retries` / `--ssh-retries` 调整；全部失败时本次运行以非零状态退出，且不写入上传完成标记，下次会继续重试。指定 `ssh_key` 时只使用该私钥；不指定则使用 `ssh_password`，再否则走系统 SSH agent/默认密钥。首次连接自动接受主机密钥（`AutoAddPolicy`）。
 

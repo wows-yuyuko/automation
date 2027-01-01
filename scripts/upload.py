@@ -1,10 +1,20 @@
-"""Upload a local directory to a remote host over SSH/SFTP with hash-based incremental upload."""
+"""Upload local directories to a remote host over SSH/SFTP with hash-based incremental upload.
+
+Directories are packed into a zip locally, transferred as one SFTP file, and extracted remotely
+with unzip; single files are still sent directly.
+"""
 
 import hashlib
 import json
 import os
 import posixpath
+import shlex
 import time
+import uuid
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP_DIR = os.path.join(ROOT, ".tmp")
 
 DEFAULT_RETRIES = 3
 RETRY_DELAY = 5
@@ -101,26 +111,48 @@ def _connect(host, port, user, key_file, password):
     return client
 
 
-def _upload_files(files, host, remote_dir, user, port, key_file, password, log):
-    client = _connect(host, port, user, key_file, password)
-    remote_dir = posixpath.normpath(remote_dir)
-    try:
-        sftp = client.open_sftp()
-        _ensure_dir(sftp, remote_dir)
-        dirs = sorted({posixpath.dirname(posixpath.join(remote_dir, rel)) for rel, _, _ in files})
-        for d in dirs:
-            _ensure_dir(sftp, d)
-        count = 0
+def _make_zip(files):
+    os.makedirs(TMP_DIR, exist_ok=True)
+    zip_path = os.path.join(TMP_DIR, "wows_upload_{}.zip".format(uuid.uuid4().hex))
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
         for rel, full, _ in files:
-            sftp.put(full, posixpath.join(remote_dir, rel))
-            count += 1
-            if count % 1000 == 0:
-                log("  uploaded {} files...".format(count))
-        sftp.close()
-        log("Uploaded {} files to {}@{}:{}".format(count, user or "", host, remote_dir))
-        return count
+            zf.write(full, arcname=rel)
+    return zip_path
+
+
+def _extract_remote(client, remote_zip, remote_dir):
+    cmd = ("mkdir -p {d} && unzip -o -q {z} -d {d}; rc=$?; rm -f {z}; exit $rc").format(
+        d=shlex.quote(remote_dir), z=shlex.quote(remote_zip))
+    _, stdout, stderr = client.exec_command(cmd)
+    rc = stdout.channel.recv_exit_status()
+    if rc != 0:
+        err = stderr.read().decode("utf-8", "replace").strip()
+        raise RuntimeError("remote unzip failed (exit {}): {}".format(rc, err))
+
+
+def _upload_zip(files, host, remote_dir, user, port, key_file, password, log):
+    remote_dir = posixpath.normpath(remote_dir)
+    remote_zip = "/tmp/wows_upload_{}.zip".format(uuid.uuid4().hex)
+    zip_path = _make_zip(files)
+    try:
+        size = os.path.getsize(zip_path)
+        client = _connect(host, port, user, key_file, password)
+        try:
+            sftp = client.open_sftp()
+            _ensure_dir(sftp, remote_dir)
+            sftp.put(zip_path, remote_zip)
+            sftp.close()
+            _extract_remote(client, remote_zip, remote_dir)
+        finally:
+            client.close()
+        log("Uploaded {} files as zip ({:.1f} MB) to {}@{}:{}".format(
+            len(files), size / 1048576.0, user or "", host, remote_dir))
+        return len(files)
     finally:
-        client.close()
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
 
 
 def upload_dir(local_dir, host, remote_dir, user=None, port=22, key_file=None, password=None,
@@ -150,7 +182,7 @@ def upload_dir(local_dir, host, remote_dir, user=None, port=22, key_file=None, p
     last_error = None
     for attempt in range(1, attempts + 1):
         try:
-            count = _upload_files(to_upload, host, remote_dir, user, port, key_file, password, log)
+            count = _upload_zip(to_upload, host, remote_dir, user, port, key_file, password, log)
             if state_file:
                 _save_state(state_file, target, files)
             return count
